@@ -1,0 +1,5 @@
+rootProject.name = 'falling-leaves'
+
+include 'leaf-core'    // pure Java: wind field, obstacles, leaf particles, deposits, cache format. No PZ imports.
+include 'leaf-demo'    // dev-only headless harness: PNG renders, scenarios, benchmarks. Never shipped.
+include 'pz-adapter'   // ZombieBuddy patches, world scan, rendering, Lua API, mod packaging (needs the game jar)

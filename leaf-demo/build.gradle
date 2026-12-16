@@ -1,0 +1,20 @@
+// leaf-demo: dev-only headless harness. Runs leaf-core scenarios and writes PNG / CSV to demo-out/ so the
+// physics can be tuned without launching the game. Never shipped.
+
+plugins {
+    id 'application'
+}
+
+dependencies {
+    implementation project(':leaf-core')
+    implementation testFixtures(project(':leaf-core'))
+}
+
+application {
+    mainClass = 'pzmod.fallingleaves.demo.LeafDemo'
+    applicationDefaultJvmArgs = ['-Djava.awt.headless=true']
+}
+
+tasks.named('run', JavaExec) {
+    workingDir = rootProject.projectDir
+}

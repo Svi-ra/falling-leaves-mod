@@ -1,0 +1,157 @@
+// pz-adapter: ZombieBuddy patches, renderer, Lua debug API, and packaging of the mod folder.
+// The jar bundles leaf-core's classes; the game jar and ZombieBuddy.jar are compile-only (provided at runtime).
+
+plugins {
+    // ZombieBuddy author signing: signJarZBS writes FallingLeaves.jar.zbs (Ed25519 over the jar's SHA-256) next to
+    // the jar. Needs zbsSteamID64 + zbsPrivateKeyFile in gradle.properties; without them it skips (unsigned build).
+    // See docs/ZOMBIEBUDDY_SIGNING.md.
+    id 'io.github.zed-0xff.zb-gradle-plugin' version '1.0.3'
+}
+
+def pzInstallDir = file(project.findProperty('pzInstallDir') ?: 'D:/Program Files/Steam/steamapps/common/ProjectZomboid')
+def zombieBuddyJar = file(project.findProperty('zombieBuddyJar') ?: "${pzInstallDir}/ZombieBuddy.jar")
+def modsDir = file(project.findProperty('modsDir') ?: "${System.getProperty('user.home')}/Zomboid/mods")
+def modId = 'FallingLeaves'
+// Workshop upload folder (<workshopDir>/Contents/mods/FallingLeaves). The game also loads mods from there, and prefers
+// that copy over <modsDir> when both exist, so deployMod keeps it in sync too (skipped if the folder does not exist).
+def workshopDir = file(project.findProperty('workshopDir') ?: "${System.getProperty('user.home')}/Zomboid/Workshop/${modId}")
+
+dependencies {
+    implementation project(':leaf-core')
+    compileOnly files("${pzInstallDir}/projectzomboid.jar")
+    compileOnly files(zombieBuddyJar)
+
+    // tests only touch pure-Java parts; the game jar is needed on the classpath for class linking, not initialisation
+    testImplementation files("${pzInstallDir}/projectzomboid.jar")
+    testImplementation platform('org.junit:junit-bom:6.0.0')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('compileJava', JavaCompile) {
+    doFirst {
+        if (!file("${pzInstallDir}/projectzomboid.jar").exists()) {
+            throw new GradleException("projectzomboid.jar not found under pzInstallDir=${pzInstallDir} (see gradle.properties)")
+        }
+        if (!zombieBuddyJar.exists()) {
+            throw new GradleException("ZombieBuddy.jar not found at zombieBuddyJar=${zombieBuddyJar} (see gradle.properties)")
+        }
+    }
+    // Game classes are compiled without -parameters/-g; their own code triggers no lint here, but game
+    // jars are not modules, so suppress the "classfile" lint category that complains about their attributes.
+    options.compilerArgs += ['-Xlint:-classfile']
+}
+
+tasks.named('test', Test) {
+    systemProperty 'fallingleaves.modDir', rootProject.file('mod').absolutePath
+}
+
+jar {
+    archiveFileName = "${modId}.jar"
+    // bundle leaf-core so the mod is a single jar (ZombieBuddy loads exactly one jar per mod)
+    from { configurations.runtimeClasspath.collect { it.isDirectory() ? it : zipTree(it) } }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    manifest {
+        attributes('Implementation-Title': modId, 'Implementation-Version': project.version)
+    }
+}
+
+// ---- dev-only: offline patch-application check (never shipped) ----
+sourceSets {
+    verify {
+        java.srcDirs = ['src/verify/java']
+        compileClasspath += sourceSets.main.compileClasspath
+    }
+}
+
+tasks.register('verifyPatches', JavaExec) {
+    description = 'Applies our ZombieBuddy patches to the real game classes in a throwaway JVM and checks the agent log.'
+    group = 'verification'
+    dependsOn tasks.named('jar'), tasks.named('verifyClasses')
+    def jarFile = tasks.named('jar').get().archiveFile.get().asFile
+    def probeDir = layout.buildDirectory.dir('verify-run').get().asFile
+    def logFile = new File(probeDir, 'agent.log')
+    mainClass = 'pzmod.fallingleaves.verify.PatchProbe'
+    // the agent's patches_jar=<path>:<pkg> splits on the first ':' → use a path relative to the working dir
+    workingDir = jarFile.parentFile
+    classpath = files("${pzInstallDir}/projectzomboid.jar", jarFile, sourceSets.verify.output)
+    // WindSway's and Floppy Fabrics' jars, when installed, so our patches are checked next to theirs (plan §6);
+    // -PwindSwayJar=none / -PfloppyFabricsJar=none runs without them
+    def windSwayJar = file(project.findProperty('windSwayJar') ?: "${pzInstallDir}/../../workshop/content/108600/3782670683/mods/WindSway/42.20/media/java/client/windsway.jar")
+    if (windSwayJar.exists()) classpath += files(windSwayJar)
+    def ffJar = file(project.findProperty('floppyFabricsJar') ?: "${modsDir}/FloppyFabrics/42/media/java/client/FloppyFabrics.jar")
+    if (ffJar.exists()) classpath += files(ffJar)
+    jvmArgs = [
+            "-javaagent:${zombieBuddyJar}=patches_jar=${jarFile.name}:pzmod.fallingleaves,verbosity=2,policy=allow-all,frontend=console,config_dir=${probeDir.absolutePath.replace('\\', '/').replaceFirst(/^[A-Za-z]:/, '')}",
+            '-Djava.awt.headless=true',
+            '--enable-native-access=ALL-UNNAMED',
+            '-XX:+EnableDynamicAgentLoading',
+    ]
+    doFirst {
+        probeDir.mkdirs()
+        standardOutput = new FileOutputStream(logFile)
+        errorOutput = standardOutput
+    }
+    doLast {
+        def log = logFile.getText('UTF-8')
+        def relevant = log.readLines().findAll { it =~ /(?i)fallingleaves|PatchProbe|error|exception|Applied advice|hasMultipleSignatures/ }
+        println relevant.join('\n')
+        if (!log.contains('[PatchProbe] done')) throw new GradleException("probe did not finish; see ${logFile}")
+        def errors = log.readLines().findAll { it =~ /(?i)\bERROR\b|Exception/ && it =~ /(?i)fallingleaves|Patch_/ }
+        if (!errors.isEmpty()) throw new GradleException("ZombieBuddy reported errors for our patches; see ${logFile}")
+    }
+}
+
+// ZombieBuddy signing is on when this machine has a Steam ID and key configured (gradle.properties, never committed).
+// Same author key as Floppy Fabrics (DECISIONS D17). Set zbsSigningPaused to true to ship unsigned.
+def zbsSigningPaused = false
+def zbsSigning = (!zbsSigningPaused || project.findProperty('zbsSign') == 'true') &&
+        project.hasProperty('zbsSteamID64') && project.hasProperty('zbsPrivateKeyFile')
+
+// Assembles the clean mod folder in build/mod/${modId} (no sources, no build files).
+tasks.register('assembleMod', Sync) {
+    description = "Builds the mod folder (mod.info, media, jar + .zbs signature) under build/mod/${modId}."
+    group = 'build'
+    dependsOn tasks.named('jar')
+    if (zbsSigning) dependsOn tasks.named('signJarZBS')
+    into layout.buildDirectory.dir("mod/${modId}")
+    from(rootProject.file('mod')) {
+        exclude '**/.gitkeep'
+    }
+    from(tasks.named('jar')) {
+        into '42/media/java/client'
+    }
+    // The .zbs must sit next to the jar it signs, with the same basename. signJarZBS re-signs whenever the jar changes,
+    // so it always matches the current jar; an unsigned build leaves any old .zbs out instead of shipping a stale one.
+    if (zbsSigning) {
+        from(tasks.named('jar').map { it.archiveFile.get().asFile.path + '.zbs' }) {
+            into '42/media/java/client'
+        }
+    }
+    doLast {
+        if (!zbsSigning) logger.warn(zbsSigningPaused
+                ? "WARNING: ${modId}.jar is UNSIGNED: signing is paused (DECISIONS D17)"
+                : "WARNING: ${modId}.jar is UNSIGNED (set zbsSteamID64 + zbsPrivateKeyFile, see gradle.properties.example)")
+    }
+}
+
+// Copies the assembled folder into the game's mods directory. Sync only touches <modsDir>/${modId}.
+tasks.register('deployMod', Sync) {
+    description = "Copies the mod folder to ${modsDir}/${modId}."
+    group = 'distribution'
+    dependsOn tasks.named('assembleMod')
+    from layout.buildDirectory.dir("mod/${modId}")
+    into new File(modsDir, modId)
+    finalizedBy 'deployWorkshop'
+}
+
+// Copies the same folder into the Workshop upload folder, if there is one. Sync only touches
+// <workshopDir>/Contents/mods/${modId}; workshop.txt and preview images are left alone.
+tasks.register('deployWorkshop', Sync) {
+    description = "Copies the mod folder to ${workshopDir}/Contents/mods/${modId} (if ${workshopDir} exists)."
+    group = 'distribution'
+    dependsOn tasks.named('assembleMod')
+    onlyIf { workshopDir.isDirectory() }
+    from layout.buildDirectory.dir("mod/${modId}")
+    into new File(workshopDir, "Contents/mods/${modId}")
+}

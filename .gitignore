@@ -1,0 +1,17 @@
+.gradle/
+build/
+out/
+*.class
+.idea/
+*.iml
+# demo output
+demo-out/
+# never commit decompiled game sources
+pzsrc/
+decompiled/
+# signing keys never live in the repo
+*.der
+*.pem
+
+# machine-specific build paths (template: gradle.properties.example)
+gradle.properties

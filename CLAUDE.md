@@ -1,0 +1,17 @@
+# Falling Leaves: рабочие правила
+
+- План: `docs/DEVELOPMENT_PLAN.md` — работать по этапам, отмечать статус этапа в нём же.
+- Эталон практик — `D:\Floppy-Fabrics` (README, RECON, DECISIONS, CLAUDE.md, docs/ZOMBIEBUDDY_SIGNING.md).
+  При расхождении — проверять по коду игры (pz MCP) и записывать вывод с файлом и строкой.
+- ID мода `FallingLeaves`, пакет `pzmod.fallingleaves`, тег `[FallingLeaves]` — не менять (D1). Отображаемое имя
+  пилотное.
+- Любой факт о движке — только с доказательством из кода 42.23 (`pz_get_class`, `pz_read_java`, `pz_find_overloads`),
+  в `RECON.md`. ZB-патчи: все параметры advice аннотированы, классы патчей — ровно в `pzmod.fallingleaves`.
+- Не патчить `FBORenderCell`, если есть альтернатива (FF D107). Каждый хук: try/catch, первая ошибка → лог один
+  раз → отключение → ваниль.
+- `leaf-core` без импортов PZ и без аллокаций в шаге симуляции.
+- После изменений: `.\gradlew.bat test :pz-adapter:deployMod`, никогда при запущенной игре.
+- Консоль чистая: только строка версии, строка статуса на мир, `WARN`/`ERROR`; остальное — `debug(...)`.
+- Тесты в игре — через TestBridge (скилл `pz-game-control`); тест-листы `docs/PHASE<N>_TEST.md`.
+- Решения → `DECISIONS.md`; изменения → `CHANGELOG.md`; заметки для игроков → `docs/WORKSHOP_UPDATE_NOTES.md`.
+- Загрузка на Workshop — только по просьбе автора (скилл `steam-workshop`).

@@ -1,0 +1,13 @@
+// leaf-core: pure Java simulation (wind field, obstacles, leaf particles, deposits, cache format).
+// MUST NOT depend on Project Zomboid or ZombieBuddy: enforced by NoPzImportsTest. No allocations in a simulation step.
+// testFixtures: reference scenes (L-house, gap, fence) shared by the tests and leaf-demo; never shipped.
+
+plugins {
+    id 'java-test-fixtures'
+}
+
+dependencies {
+    testImplementation platform('org.junit:junit-bom:6.0.0')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}

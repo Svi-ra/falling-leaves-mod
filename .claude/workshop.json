@@ -1,0 +1,14 @@
+{
+  "appId": 108600,
+  "workshopDir": "~/Zomboid/Workshop/FallingLeaves",
+  "title": "Falling Leaves [B42.23]",
+  "descriptionFile": "Mod page/publication-template/DESCRIPTION.bbcode.txt",
+  "previewFile": "Mod page/publication-template/preview.png",
+  "modInfo": "mod/42/mod.info",
+  "changelog": "CHANGELOG.md",
+  "testCommand": ".\\gradlew.bat test",
+  "buildCommand": ".\\gradlew.bat :pz-adapter:deployMod",
+  "gallery": [],
+  "tagPrefix": "workshop/v",
+  "updateNotes": "docs/WORKSHOP_UPDATE_NOTES.md"
+}

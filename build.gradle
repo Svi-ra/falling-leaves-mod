@@ -1,0 +1,27 @@
+// Root build: shared Java settings for all modules.
+// The game runs on Java 25 (as in Floppy Fabrics, RECON §1 there), so everything targets release 25.
+
+subprojects {
+    apply plugin: 'java'
+
+    group = 'pzmod.fallingleaves'
+    version = '0.0.1-SNAPSHOT'
+
+    repositories {
+        mavenCentral()
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.release = 25
+        options.encoding = 'UTF-8'
+        options.compilerArgs += ['-Xlint:all', '-Werror']
+    }
+
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
+        testLogging {
+            events = ['passed', 'failed', 'skipped']
+            exceptionFormat = 'full'
+        }
+    }
+}
