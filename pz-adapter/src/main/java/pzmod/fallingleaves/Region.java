@@ -1,7 +1,10 @@
 package pzmod.fallingleaves;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.Arrays;
 import zombie.GameTime;
+import zombie.ZomboidFileSystem;
 import zombie.characters.IsoPlayer;
 import zombie.erosion.ErosionMain;
 import zombie.erosion.season.ErosionSeason;
@@ -11,6 +14,8 @@ import zombie.iso.weather.ClimateManager;
 import zombie.pathfind.VehiclePoly;
 import zombie.vehicles.BaseVehicle;
 import pzmod.fallingleaves.core.collide.ObstacleGrid;
+import pzmod.fallingleaves.core.deposit.DepositCodec;
+import pzmod.fallingleaves.core.deposit.WarmStart;
 import pzmod.fallingleaves.core.leaf.LeafParams;
 import pzmod.fallingleaves.core.leaf.LeafSim;
 import pzmod.fallingleaves.core.wind.WindSampler;
@@ -21,7 +26,9 @@ import pzmod.fallingleaves.core.wind.WindSnapshot;
  * aligned to chunks and scrolled by whole chunks when the player leaves its middle; the {@link LeafSim} over it, the
  * obstacle grid built from the world chunk by chunk, emitting trees, the season and the climate wind, and the
  * {@link WindWorker}. Runs from {@link #frame} once per game frame (Lua {@code OnTickEvenPaused}, DECISIONS D23).
- * Main thread only.
+ * Lying leaves of each chunk are kept on disk ({@link LeafCache}, Stage 7, DECISIONS D32): a chunk that enters the
+ * window is read back (and caught up for the game time it was away) or, never seen before, warm-started from the
+ * season ({@link WarmStart}); a chunk that leaves is written. Main thread only.
  */
 final class Region {
     static final int CHUNK = 8;
@@ -74,6 +81,46 @@ final class Region {
     private final byte[] tmpSize = new byte[SLOTS * MAX_TREES];
     private int cursor;
 
+    // per chunk slot: client cache (Stage 7, D32)
+    static final byte UNKNOWN = 0, LOADING = 1, LOADED = 2, READY = 3;
+    private final byte[] state = new byte[SLOTS];
+    private final byte[][] loadedData = new byte[SLOTS][];
+    private final int[] savedStamp = new int[SLOTS];
+    private final float[] savedAgo = new float[SLOTS];
+    private final float[] waited = new float[SLOTS];
+    private final boolean[] baseReady = new boolean[SLOTS];
+    private final byte[] tmpState = new byte[SLOTS];
+    private final byte[][] tmpData = new byte[SLOTS][];
+    private final int[] tmpStamp = new int[SLOTS];
+    private final float[] tmpAgo = new float[SLOTS];
+    private final float[] tmpWaited = new float[SLOTS];
+    private int saveCursor;
+    final LeafCache cache = new LeafCache();
+    private final WarmStart warm = new WarmStart();
+    /** Folder of the current world's cache; null until placed in a world. */
+    private File cacheDir;
+    private static boolean decodeWarned;
+    /** A chunk is saved at most this often while it changes, real seconds. */
+    static final float SAVE_EVERY_S = 15f;
+    /** Longest wait for the neighbouring chunks to be scanned before a chunk is generated anyway, real seconds. */
+    static final float NEIGHBOUR_WAIT_S = 3f;
+    /** A chunk away for less than this many game hours is loaded as it was. */
+    static final double CATCH_UP_MIN_H = 1.0;
+    /** Leaves a size-4 tree sheds over a whole autumn, as laid by the warm start (Lua FallingLeaves_warmLeaves). */
+    static volatile int warmPerTree = 6000;
+    /** Lua FallingLeaves_clearCache: forget this world's files and generate the window again. */
+    static volatile boolean clearCacheRequest;
+
+    // cache statistics
+    long chunksLoaded;
+    long chunksWarm;
+    long chunksCaughtUp;
+    long chunksSaved;
+    long leavesLoaded;
+    long leavesWarm;
+    float lastApplyMs;
+    int slotsReady;
+
     private boolean dirty;
     private float sinceRefresh = REFRESH_S;
     private int rng = 0x2545F491;
@@ -123,9 +170,11 @@ final class Region {
         IsoPlayer player = IsoPlayer.players[0];
         if (world == null || world.currentCell == null || player == null) return false;
         if (world.currentCell != cell) {
+            if (cell != null) saveAll(); // the old world (normally already saved by OnSave)
             cell = world.currentCell;
             placed = false; // new world or reload
             agedAt = Double.NaN;
+            cacheDir = worldCacheDir();
         }
         worker.heartbeat();
         playerX = player.getX();
@@ -138,6 +187,7 @@ final class Region {
         if (dirty && sinceRefresh >= REFRESH_S) refresh();
 
         environment();
+        cacheStep(Math.max(dt, 1f / 60f)); // after environment(): warm start and saves need the season
         worker.setBackground(windX, windY);
         WindSnapshot s = worker.exchange.acquire();
         if (s != null) snapshot = s;
@@ -206,6 +256,10 @@ final class Region {
             reset(wantX, wantY); // teleport: nothing to keep
             return;
         }
+        for (int s = 0; s < SLOTS; s++) {
+            int nx = s % CHUNKS - dcx, ny = s / CHUNKS - dcy; // where the slot will be after the scroll
+            if (nx < 0 || ny < 0 || nx >= CHUNKS || ny >= CHUNKS) saveSlot(s);
+        }
         sim.scroll(dcx * CHUNK * SUB, dcy * CHUNK * SUB);
         originCX = wantX;
         originCY = wantY;
@@ -215,6 +269,7 @@ final class Region {
     }
 
     private void reset(int cx, int cy) {
+        if (placed) saveAll(); // teleport: keep what lay around the old place
         originCX = cx;
         originCY = cy;
         placed = true;
@@ -224,6 +279,9 @@ final class Region {
         Arrays.fill(scanned, false);
         Arrays.fill(slotHash, 0);
         Arrays.fill(treeCount, 0);
+        Arrays.fill(state, UNKNOWN);
+        Arrays.fill(loadedData, null);
+        Arrays.fill(baseReady, false);
         snapshot = null;
         dirty = true;
         FallingLeaves.debug("region placed at chunk " + cx + "," + cy);
@@ -237,6 +295,12 @@ final class Region {
         System.arraycopy(treeY, 0, tmpY, 0, treeY.length);
         System.arraycopy(treeMagic, 0, tmpMagic, 0, treeMagic.length);
         System.arraycopy(treeSize, 0, tmpSize, 0, treeSize.length);
+        System.arraycopy(state, 0, tmpState, 0, SLOTS);
+        System.arraycopy(loadedData, 0, tmpData, 0, SLOTS);
+        System.arraycopy(savedStamp, 0, tmpStamp, 0, SLOTS);
+        System.arraycopy(savedAgo, 0, tmpAgo, 0, SLOTS);
+        System.arraycopy(waited, 0, tmpWaited, 0, SLOTS);
+        Arrays.fill(baseReady, false); // the deposit floor follows at the next refresh
         for (int sy = 0; sy < CHUNKS; sy++)
             for (int sx = 0; sx < CHUNKS; sx++) {
                 int s = sx + sy * CHUNKS, ox = sx + dcx, oy = sy + dcy;
@@ -244,9 +308,19 @@ final class Region {
                     scanned[s] = false;
                     slotHash[s] = 0;
                     treeCount[s] = 0;
+                    state[s] = UNKNOWN;
+                    loadedData[s] = null;
+                    savedStamp[s] = 0;
+                    savedAgo[s] = 0f;
+                    waited[s] = 0f;
                     continue;
                 }
                 int o = ox + oy * CHUNKS;
+                state[s] = tmpState[o];
+                loadedData[s] = tmpData[o];
+                savedStamp[s] = tmpStamp[o];
+                savedAgo[s] = tmpAgo[o];
+                waited[s] = tmpWaited[o];
                 scanned[s] = tmpScanned[o];
                 slotHash[s] = tmpHash[o];
                 treeCount[s] = tmpCount[o];
@@ -302,6 +376,7 @@ final class Region {
             // not streamed in yet: open ground for now, try again soon
             if (scanned[s] || slotHash[s] != 0) clearSlot(i0, j0);
             scanned[s] = false;
+            baseReady[s] = false;
             slotHash[s] = 0;
             return;
         }
@@ -309,6 +384,7 @@ final class Region {
         scanned[s] = true;
         if (!changed) return;
         slotHash[s] = hash;
+        baseReady[s] = false;
         for (int y = 0; y < CHUNK; y++)
             for (int x = 0; x < CHUNK; x++) {
                 WorldScan.scan(cell.getGridSquare(wx0 + x, wy0 + y, 0), tile);
@@ -386,11 +462,207 @@ final class Region {
     private void refresh() {
         long t0 = System.nanoTime();
         sim.obstaclesChanged();
+        for (int s = 0; s < SLOTS; s++) baseReady[s] = scanned[s];
         worker.postObstacles(grid, sim.originX(), sim.originY());
         lastRefreshMs = (System.nanoTime() - t0) / 1e6f;
         refreshes++;
         dirty = false;
         sinceRefresh = 0f;
+    }
+
+    // ---------------------------------------------------------------- client cache (Stage 7, D32)
+
+    /** {@code ~/Zomboid/FallingLeaves/<GameMode>/<save>/0}: the last two parts of the game's own save folder (RECON §7). */
+    private static File worldCacheDir() {
+        ZomboidFileSystem fs = ZomboidFileSystem.instance;
+        File save = new File(fs.getCurrentSaveDir());
+        String mode = save.getParentFile() == null ? "_" : save.getParentFile().getName();
+        return LeafCache.worldDir(fs.getCacheDir(), mode, save.getName());
+    }
+
+    private void cacheStep(float dt) {
+        if (clearCacheRequest) {
+            clearCacheRequest = false;
+            if (cacheDir != null) {
+                cache.clear(cacheDir);
+                placed = false; // reset() below the next follow; nothing is saved first
+                sim.clear();
+                Arrays.fill(state, UNKNOWN);
+                FallingLeaves.debug("leaf cache cleared: " + cacheDir);
+            }
+            return;
+        }
+        if (cacheDir == null) return;
+        for (LeafCache.Loaded l; (l = cache.poll()) != null; ) {
+            if (l.dir != cacheDir) continue; // another world
+            int sx = l.cx - originCX, sy = l.cy - originCY;
+            if (sx < 0 || sy < 0 || sx >= CHUNKS || sy >= CHUNKS) continue; // scrolled away meanwhile
+            int s = sx + sy * CHUNKS;
+            if (state[s] != LOADING) continue;
+            state[s] = LOADED;
+            loadedData[s] = l.data;
+            waited[s] = 0f;
+        }
+        int ready = 0, applyAt = -1;
+        for (int s = 0; s < SLOTS; s++) {
+            savedAgo[s] += dt;
+            switch (state[s]) {
+                case UNKNOWN -> {
+                    state[s] = LOADING;
+                    cache.load(cacheDir, originCX + s % CHUNKS, originCY + s / CHUNKS);
+                }
+                case LOADED -> {
+                    waited[s] += dt;
+                    if (applyAt < 0 && canApply(s)) applyAt = s;
+                }
+                case READY -> ready++;
+                default -> {}
+            }
+        }
+        if (applyAt >= 0) {
+            long t0 = System.nanoTime();
+            apply(applyAt);
+            lastApplyMs = (System.nanoTime() - t0) / 1e6f;
+            ready++;
+        }
+        slotsReady = ready;
+        // one slot a frame round-robin: write what changed, at most every SAVE_EVERY_S
+        int s = saveCursor;
+        saveCursor = (saveCursor + 1) % SLOTS;
+        if (state[s] == READY && savedAgo[s] >= SAVE_EVERY_S && slotStamp(s) != savedStamp[s]) saveSlot(s);
+    }
+
+    /** The chunk's floor is in the deposit grid, and so are its neighbours' trees and floors (or waited long enough). */
+    private boolean canApply(int s) {
+        if (!baseReady[s] || dirty) return false;
+        if (waited[s] >= NEIGHBOUR_WAIT_S) return true;
+        int sx = s % CHUNKS, sy = s / CHUNKS;
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                int nx = sx + dx, ny = sy + dy;
+                if (nx < 0 || ny < 0 || nx >= CHUNKS || ny >= CHUNKS) continue;
+                if (!baseReady[nx + ny * CHUNKS]) return false;
+            }
+        return true;
+    }
+
+    /** Puts the read file (or the warm start) of slot {@code s} into the deposit and marks it READY. */
+    private void apply(int s) {
+        byte[] data = loadedData[s];
+        loadedData[s] = null;
+        state[s] = READY;
+        savedAgo[s] = SAVE_EVERY_S; // written at its next turn
+        savedStamp[s] = 0;
+        int sx = s % CHUNKS, sy = s / CHUNKS, n = CHUNK * SUB;
+        int i0 = sx * n, j0 = sy * n;
+        double now = GameTime.getInstance().getWorldAgeHours();
+        float days = seasonDays();
+        float half = sim.params.rotHalfLifeDays;
+        DepositCodec.Block b = null;
+        if (data != null) {
+            try {
+                b = DepositCodec.decode(data, n, n);
+            } catch (IOException e) {
+                String msg = "leaf cache: chunk " + (originCX + sx) + "," + (originCY + sy) + " ignored (" + e.getMessage() + "), generated again";
+                if (!decodeWarned) {
+                    decodeWarned = true;
+                    FallingLeaves.warn(msg);
+                } else {
+                    FallingLeaves.debug(msg);
+                }
+            }
+        }
+        if (b == null) {
+            long laid = layTrees(s, 1f, 0f, 0f, 0, days, half, 0);
+            chunksWarm++;
+            leavesWarm += laid;
+            FallingLeaves.debug("chunk " + (originCX + sx) + "," + (originCY + sy) + " warm-started: " + laid + " leaves");
+            return;
+        }
+        sim.deposit.addBlock(i0, j0, n, n, b.counts, b.wets, b.colours);
+        long loaded = b.total();
+        chunksLoaded++;
+        leavesLoaded += loaded;
+        double away = now - b.savedHours;
+        if (away >= CATCH_UP_MIN_H) {
+            float h = (float) Math.min(away, 24.0 * 365);
+            int tx0 = i0 / SUB, ty0 = j0 / SUB; // deposit tiles are 1 m = SUB subcells
+            sim.ageTiles(tx0, ty0, tx0 + CHUNK, ty0 + CHUNK, h);
+            float decay = (float) Math.pow(0.5, h / (half * 24.0));
+            long laid = layTrees(s, 1f, decay, b.progress, b.season, days, half, (int) (b.savedHours * 4));
+            chunksCaughtUp++;
+            leavesWarm += laid;
+            FallingLeaves.debug("chunk " + (originCX + sx) + "," + (originCY + sy) + " loaded " + loaded + ", away " + h + " h, +" + laid);
+        }
+    }
+
+    /**
+     * Lays into slot {@code s} the leaves the trees of it and its neighbours dropped: per tree
+     * {@code K·(lying(now) − decay·lying(then))} (then = the save; decay 0 for a warm start).
+     */
+    private long layTrees(int s, float scale, float decay, float thenProgress, int thenSeason, float days, float half, int salt) {
+        int sx = s % CHUNKS, sy = s / CHUNKS, n = CHUNK * SUB;
+        int i0 = sx * n, j0 = sy * n;
+        float wet = rain > 0.05f ? 1f : 0f;
+        long laid = 0;
+        for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++) {
+                int nx = sx + dx, ny = sy + dy;
+                if (nx < 0 || ny < 0 || nx >= CHUNKS || ny >= CHUNKS) continue;
+                int o = nx + ny * CHUNKS;
+                for (int k = 0; k < treeCount[o]; k++) {
+                    int t = o * MAX_TREES + k;
+                    float magic = treeMagic[t];
+                    float share = LeafFall.lying(season, progress, magic, days, half);
+                    if (decay > 0f) share -= decay * LeafFall.lying(thenSeason, thenProgress, magic, days, half);
+                    int size = treeSize[t];
+                    int count = Math.round(scale * share * warmPerTree * (0.5f + 0.125f * size) * density);
+                    if (count <= 0) continue;
+                    float ph = LeafFall.phase(progress, magic);
+                    int lo = season == LeafFall.AUTUMN ? LeafFall.colour(ph - 0.5f, 0f) : 200;
+                    int hi = season == LeafFall.AUTUMN ? LeafFall.colour(ph, 1f) : 255;
+                    warm.crown = (0.8f + 0.3f * size) * SUB;
+                    int wx = (int) Math.floor(treeX[t]), wy = (int) Math.floor(treeY[t]);
+                    int seed = (wx * 73856093) ^ (wy * 19349663) ^ (salt * 83492791);
+                    laid += warm.layTree(sim.deposit, sim.shelter, i0, j0, n, n,
+                            (treeX[t] - sim.originX()) / CELL, (treeY[t] - sim.originY()) / CELL,
+                            count, lo, hi, wet, seed);
+                }
+            }
+        return laid;
+    }
+
+    /** Days of the current season (ErosionSeason), 90 when unknown. */
+    private static float seasonDays() {
+        ErosionMain em = ErosionMain.getInstance();
+        ErosionSeason es = em == null ? null : em.getSeasons();
+        float d = es == null ? 0f : es.getSeasonDays();
+        return d > 0f ? d : 90f;
+    }
+
+    private int slotStamp(int s) {
+        int n = CHUNK * SUB;
+        return sim.deposit.blockStamp((s % CHUNKS) * n, (s / CHUNKS) * n, n, n);
+    }
+
+    /** Queues slot {@code s} for writing if it is READY (a slot not yet loaded would overwrite its file with less). */
+    private void saveSlot(int s) {
+        if (cacheDir == null || state[s] != READY) return;
+        int n = CHUNK * SUB;
+        DepositCodec.Block b = DepositCodec.read(sim.deposit, (s % CHUNKS) * n, (s / CHUNKS) * n, n, n);
+        b.savedHours = GameTime.getInstance().getWorldAgeHours();
+        b.season = season;
+        b.progress = progress;
+        savedStamp[s] = slotStamp(s);
+        savedAgo[s] = 0f;
+        chunksSaved++;
+        cache.save(cacheDir, originCX + s % CHUNKS, originCY + s / CHUNKS, () -> DepositCodec.encode(b));
+    }
+
+    /** Queues every READY slot (OnSave, teleport, world change). */
+    void saveAll() {
+        if (!placed) return;
+        for (int s = 0; s < SLOTS; s++) saveSlot(s);
     }
 
     // ---------------------------------------------------------------- environment and emission

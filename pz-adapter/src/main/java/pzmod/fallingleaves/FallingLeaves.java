@@ -76,6 +76,20 @@ public final class FallingLeaves {
         if (r != null) r.clearLeaves();
     }
 
+    /** OnSave: queue every loaded chunk and wait for the writes (at most 3 s). Never throws. */
+    static String saveCache() {
+        Region r = region;
+        if (r == null || !active()) return "no region";
+        try {
+            r.saveAll();
+            boolean ok = r.cache.flush(3000);
+            return "leaf cache " + (ok ? "saved" : "still writing") + ", writes=" + r.cache.writes;
+        } catch (Throwable t) {
+            fail("saveCache", t);
+            return "failed";
+        }
+    }
+
     /** One line of counters for tests (TestBridge) and bug reports. */
     static String stats() {
         Region r = region;
@@ -86,7 +100,10 @@ public final class FallingLeaves {
                 + " season=" + r.season + " progress=" + r.progress + " wind=" + r.windSpeed + "@" + r.windAngle
                 + " origin=" + sim.originX() + "," + sim.originY() + " scanned=" + r.slotsScanned
                 + " windSteps=" + r.worker.steps + " windMs=" + r.worker.stepMs + " refreshes=" + r.refreshes
-                + " refreshMs=" + r.lastRefreshMs + " " + LeafRender.stats();
+                + " refreshMs=" + r.lastRefreshMs + " ready=" + r.slotsReady + " loaded=" + r.chunksLoaded + "/" + r.leavesLoaded
+                + " warm=" + r.chunksWarm + " caughtUp=" + r.chunksCaughtUp + " warmLeaves=" + r.leavesWarm
+                + " saved=" + r.chunksSaved + " writes=" + r.cache.writes + " ioPending=" + r.cache.pending()
+                + " applyMs=" + r.lastApplyMs + " " + LeafRender.stats();
     }
 
     static String edgeRatio() {

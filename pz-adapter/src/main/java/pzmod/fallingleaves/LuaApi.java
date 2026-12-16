@@ -28,6 +28,9 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_clear()                  -> remove every leaf
  *   FallingLeaves_dropLeaves(x, y, n)      -> release n leaves 8 m above (x, y) (tests: roofs)
  *   FallingLeaves_ageLeaves(hours)         -> age the lying leaves by game hours now (tests: rot, browning)
+ *   FallingLeaves_save()                   -> write the lying leaves to the client cache and wait (Lua OnSave)
+ *   FallingLeaves_clearCache()             -> delete this world's cache files and generate the window again
+ *   FallingLeaves_warmLeaves(n)            -> leaves a size-4 tree sheds over an autumn in the warm start (default 6000)
  * </pre>
  * Lua needs the parentheses: {@code FallingLeaves_status} alone is a syntax error in the console.
  */
@@ -166,6 +169,23 @@ public final class LuaApi {
     public static String ageLeaves(double hours) {
         Region.extraAgeHours += (float) Math.max(0.0, Math.min(24.0 * 365, hours));
         return "aging by " + Region.extraAgeHours + " h";
+    }
+
+    @LuaMethod(name = "FallingLeaves_save", global = true)
+    public static String save() {
+        return FallingLeaves.saveCache();
+    }
+
+    @LuaMethod(name = "FallingLeaves_clearCache", global = true)
+    public static String clearCache() {
+        Region.clearCacheRequest = true;
+        return "leaf cache cleared at the next frame";
+    }
+
+    @LuaMethod(name = "FallingLeaves_warmLeaves", global = true)
+    public static String warmLeaves(double n) {
+        Region.warmPerTree = (int) Math.max(0.0, Math.min(100000.0, n));
+        return "warm start: " + Region.warmPerTree + " leaves per size-4 tree and autumn";
     }
 
     @LuaMethod(name = "FallingLeaves_clear", global = true)

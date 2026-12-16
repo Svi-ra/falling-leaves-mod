@@ -135,6 +135,14 @@ public final class LeafSim {
         rotted += deposit.age(gameHours * rate, p.wetRot, 255f * gameHours / (p.browningDays * 24f));
     }
 
+    /** {@link #age} for the deposit tiles {@code [tx0, tx1) × [ty0, ty1)} only (a cached chunk catching up, Stage 7). */
+    public void ageTiles(int tx0, int ty0, int tx1, int ty1, float gameHours) {
+        if (!(gameHours > 0f)) return;
+        LeafParams p = params;
+        float rate = (float) (Math.log(2) / (p.rotHalfLifeDays * 24.0));
+        rotted += deposit.ageTiles(tx0, ty0, tx1, ty1, gameHours * rate, p.wetRot, 255f * gameHours / (p.browningDays * 24f));
+    }
+
     /** Wind source; null = calm. */
     public void setWind(WindSampler sampler) {
         wind = sampler == null ? CALM : sampler;

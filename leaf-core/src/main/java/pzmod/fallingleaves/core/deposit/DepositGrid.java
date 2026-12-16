@@ -318,9 +318,20 @@ public final class DepositGrid {
      * rounding) towards 255 (brown). Returns the leaves removed. Changed tiles get new stamps. No allocation.
      */
     public long age(float rate, float wetFactor, float browning) {
+        return ageTiles(0, 0, tilesX, tilesY, rate, wetFactor, browning);
+    }
+
+    /**
+     * {@link #age} limited to tiles {@code [tx0, tx1) × [ty0, ty1)} (a chunk caught up after it was away, Stage 7).
+     */
+    public long ageTiles(int tx0, int ty0, int tx1, int ty1, float rate, float wetFactor, float browning) {
         long removed = 0;
-        for (int ty = 0; ty < tilesY; ty++)
-            for (int tx = 0; tx < tilesX; tx++) {
+        tx0 = Math.max(0, tx0);
+        ty0 = Math.max(0, ty0);
+        tx1 = Math.min(tilesX, tx1);
+        ty1 = Math.min(tilesY, ty1);
+        for (int ty = ty0; ty < ty1; ty++)
+            for (int tx = tx0; tx < tx1; tx++) {
                 int t = tx + ty * tilesX;
                 if (tileCount[t] == 0) continue;
                 int i0 = tx * TILE, j0 = ty * TILE;
@@ -352,6 +363,75 @@ public final class DepositGrid {
                 if (changed) tileStamp[t] = ++stamp;
             }
         return removed;
+    }
+
+    // ---------------------------------------------------------------- blocks (client cache, Stage 7)
+
+    /**
+     * Copies the leaves of the {@code w × h} block at {@code (i0, j0)} (inside the grid) into the arrays, row-major
+     * {@code w} wide. For the cache: allocation-free, but not part of a simulation step.
+     */
+    public void readBlock(int i0, int j0, int w, int h, char[] counts, byte[] wets, byte[] colours) {
+        checkBlock(i0, j0, w, h);
+        for (int j = 0; j < h; j++) {
+            int k = i0 + (j0 + j) * width, o = j * w;
+            System.arraycopy(count, k, counts, o, w);
+            System.arraycopy(wet, k, wets, o, w);
+            System.arraycopy(colour, k, colours, o, w);
+        }
+    }
+
+    /**
+     * Adds saved leaves to the block at {@code (i0, j0)} on top of whatever lies there (leaves that landed while the
+     * file was being read are kept). Subcells without floor now refuse them; the refused leaves are returned.
+     */
+    public long addBlock(int i0, int j0, int w, int h, char[] counts, byte[] wets, byte[] colours) {
+        checkBlock(i0, j0, w, h);
+        long refused = 0;
+        for (int j = 0; j < h; j++)
+            for (int i = 0; i < w; i++) {
+                int o = i + j * w, n = counts[o];
+                if (n == 0) continue;
+                int k = i0 + i + (j0 + j) * width;
+                if (base[k] == NO_FLOOR) {
+                    refused += n;
+                    continue;
+                }
+                int c = count[k], m = Math.min(n, MAX_COUNT - c);
+                refused += n - m;
+                if (m <= 0) continue;
+                wet[k] = (byte) Math.round(((wet[k] & 0xff) * c + (wets[o] & 0xff) * m) / (float) (c + m));
+                if (c == 0 || nextInt(c + m) < m) colour[k] = colours[o];
+                count[k] = (char) (c + m);
+                int t = tile(i0 + i, j0 + j);
+                tileCount[t] += m;
+                tileStamp[t] = ++stamp;
+                total += m;
+            }
+        return refused;
+    }
+
+    /** Leaves in the block at {@code (i0, j0)}. */
+    public long blockTotal(int i0, int j0, int w, int h) {
+        checkBlock(i0, j0, w, h);
+        long n = 0;
+        for (int ty = j0 / TILE; ty < (j0 + h + TILE - 1) / TILE; ty++)
+            for (int tx = i0 / TILE; tx < (i0 + w + TILE - 1) / TILE; tx++) n += tileCount[tx + ty * tilesX];
+        return n;
+    }
+
+    /** Highest tile stamp in the block at {@code (i0, j0)}: changes whenever anything in it changes. */
+    public int blockStamp(int i0, int j0, int w, int h) {
+        checkBlock(i0, j0, w, h);
+        int s = 0;
+        for (int ty = j0 / TILE; ty < (j0 + h + TILE - 1) / TILE; ty++)
+            for (int tx = i0 / TILE; tx < (i0 + w + TILE - 1) / TILE; tx++) s = Math.max(s, tileStamp[tx + ty * tilesX]);
+        return s;
+    }
+
+    private void checkBlock(int i0, int j0, int w, int h) {
+        if (i0 < 0 || j0 < 0 || w <= 0 || h <= 0 || i0 + w > width || j0 + h > height)
+            throw new IllegalArgumentException("block " + i0 + "," + j0 + " " + w + "x" + h + " outside " + width + "x" + height);
     }
 
     /** Binomial(n, p) draw: exact by trials for small n, normal approximation above. */

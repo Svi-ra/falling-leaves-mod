@@ -37,6 +37,40 @@ final class LeafFall {
         return t * t * (3f - 2f * t);
     }
 
+    /** ErosionSeason.SEASON_WINTER (RECON §5). */
+    static final int WINTER = 5;
+    /** Area under {@link #intensity} over the phase, ∫ = (1 − START)/2 + TAIL/3. */
+    static final float AREA = (1f - START) * 0.5f + TAIL / 3f;
+
+    /**
+     * Share of a tree's season of leaves lying under it now (warm start, plan §3.10): every leaf it shed so far
+     * ({@link #intensity} over the season, normalised so the whole autumn sheds 1), each rotted away with the half-life
+     * of the lying leaves. In winter the autumn's leaves keep rotting; other seasons have none. Pure.
+     *
+     * @param seasonDays    length of the season in days ({@code ErosionSeason.getSeasonDays})
+     * @param halfLifeDays  half-life of a lying leaf ({@code LeafParams.rotHalfLifeDays})
+     */
+    static float lying(int season, float progress, float magic, float seasonDays, float halfLifeDays) {
+        if (season != AUTUMN && season != WINTER) return 0f;
+        float days = Math.max(1f, seasonDays);
+        double lambda = Math.log(2) / Math.max(0.1f, halfLifeDays) * days; // per unit of progress
+        float p = season == AUTUMN ? clamp01(progress) : 1f;
+        final int steps = 96;
+        double sum = 0.0, dq = p / steps;
+        for (int k = 0; k < steps; k++) {
+            double q = (k + 0.5) * dq;
+            sum += intensity(phase((float) q, magic)) * Math.exp(-lambda * (p - q)) * dq;
+        }
+        // phase(q) = (q − m/2)/0.5, so dq = 0.5·dphase: the whole autumn integrates to 0.5·AREA
+        double f = sum / (0.5 * AREA);
+        if (season == WINTER) f *= Math.exp(-lambda * clamp01(progress));
+        return (float) Math.max(0.0, Math.min(1.0, f));
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+
     /**
      * Colour stage of a falling leaf 0..255 (green-yellow → yellow → orange/red → brown) for a tree at phase {@code s},
      * with {@code jitter} ∈ [0, 1) for variety.
