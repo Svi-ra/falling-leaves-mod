@@ -32,7 +32,16 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_clearCache()             -> delete this world's cache files and generate the window again
  *   FallingLeaves_warmLeaves(n)            -> leaves a size-4 tree sheds over an autumn in the warm start (default 6000)
  *   FallingLeaves_leavesAt(x, y, z)        -> leaves lying on a world tile of floor plane z (-1 outside the window)
- *   FallingLeaves_rake(x, y, z, r)         -> one rake stroke: tiles within r into a pile on (x, y) (FallingLeaves_Rake.lua)
+ *   FallingLeaves_rake(x0, y0, x1, y1, z, dx, dy) -> rake tiles [x0..x1]×[y0..y1] into a pile on (dx, dy) (FallingLeaves_Rake.lua)
+ *   FallingLeaves_lastRake()               -> leaves, apex (m) and subcells of the last pile
+ *   FallingLeaves_pileMesh(bool)           -> thick layers and piles as a mesh (default on)
+ *   FallingLeaves_canPile(x, y, z)         -> a pile can go on this tile (rake cursor)
+ *   FallingLeaves_sackLeaves()             -> leaves in one sack (D35)
+ *   FallingLeaves_leavesAround(x, y, z)    -> leaves on the 3×3 tiles around
+ *   FallingLeaves_sackColours(x, y, z)     -> colours a sack filled here would hold
+ *   FallingLeaves_takeLeaves(x, y, z, n)   -> fill a sack: take n leaves around, thickest first
+ *   FallingLeaves_dropLeaves(x, y, z, n, colours) -> empty a sack into a pile on this tile
+ *   FallingLeaves_pileRadius(n)            -> radius (m) of the pile n leaves make in the open (rake cursor)
  *   FallingLeaves_sandbox(fs, rake, rot, fall) -> sandbox values (FallingLeaves_Sandbox.lua)
  *   FallingLeaves_options(max, lying, roofs)   -> mod options (FallingLeaves_Options.lua)
  *   FallingLeaves_footstepLeaves(n)        -> leaves on a tile from which steps sound like leaves (default 48)
@@ -207,15 +216,103 @@ public final class LuaApi {
         }
     }
 
-    /** One rake stroke: leaves on the tiles within r of (x, y, z) go into a pile on (x, y). Returns leaves moved. */
+    /**
+     * One rake stroke (D34): leaves on tiles [x0, x1] × [y0, y1] of plane z into a pile on (dx, dy). At most 5 × 5
+     * tiles, the pile at most 3 tiles outside them. Returns leaves moved.
+     */
     @LuaMethod(name = "FallingLeaves_rake", global = true)
-    public static double rake(double x, double y, double z, double r) {
+    public static double rake(double x0, double y0, double x1, double y1, double z, double dx, double dy) {
         try {
-            return Gameplay.rake((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z), (int) r);
+            return Gameplay.rake((int) Math.floor(x0), (int) Math.floor(y0), (int) Math.floor(x1), (int) Math.floor(y1),
+                    (int) Math.floor(z), (int) Math.floor(dx), (int) Math.floor(dy));
         } catch (Throwable t) {
             FallingLeaves.fail("rake", t);
             return 0;
         }
+    }
+
+    /** Leaves in one sack (FallingLeaves_Sacks.lua). */
+    @LuaMethod(name = "FallingLeaves_sackLeaves", global = true)
+    public static double sackLeaves() {
+        return Gameplay.SACK_LEAVES;
+    }
+
+    /** Leaves of plane z on the 3 × 3 tiles around (x, y); −1 outside the leaf window. */
+    @LuaMethod(name = "FallingLeaves_leavesAround", global = true)
+    public static double leavesAround(double x, double y, double z) {
+        try {
+            return Gameplay.leavesAround((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+        } catch (Throwable t) {
+            FallingLeaves.fail("sacks", t);
+            return -1;
+        }
+    }
+
+    /** Colours a sack filled at (x, y, z) would hold, "kind:count;...|wet" (stored in the sack's modData). */
+    @LuaMethod(name = "FallingLeaves_sackColours", global = true)
+    public static String sackColours(double x, double y, double z) {
+        try {
+            return Gameplay.sackColours((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+        } catch (Throwable t) {
+            FallingLeaves.fail("sacks", t);
+            return "";
+        }
+    }
+
+    /** Takes up to n leaves from around (x, y, z), thickest first. Returns leaves taken. */
+    @LuaMethod(name = "FallingLeaves_takeLeaves", global = true)
+    public static double takeLeaves(double x, double y, double z, double n) {
+        try {
+            return Gameplay.takeLeaves((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z), (int) n);
+        } catch (Throwable t) {
+            FallingLeaves.fail("sacks", t);
+            return 0;
+        }
+    }
+
+    /** Lays n leaves of the given colours as a pile on (x, y, z). Returns leaves laid. */
+    @LuaMethod(name = "FallingLeaves_dropLeaves", global = true)
+    public static double dropLeaves(double x, double y, double z, double n, String colours) {
+        try {
+            return Gameplay.dropLeaves((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z), (int) n, colours);
+        } catch (Throwable t) {
+            FallingLeaves.fail("sacks", t);
+            return 0;
+        }
+    }
+
+    /** True where a pile can go on world tile (x, y) of plane z (rake cursor). */
+    @LuaMethod(name = "FallingLeaves_canPile", global = true)
+    public static boolean canPile(double x, double y, double z) {
+        Region r = FallingLeaves.region();
+        if (r == null || !FallingLeaves.active()) return false;
+        try {
+            return r.pileCentre((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z)) >= 0;
+        } catch (Throwable t) {
+            FallingLeaves.fail("canPile", t);
+            return false;
+        }
+    }
+
+    /** Radius in metres of the pile n leaves make on open ground (rake cursor preview). */
+    @LuaMethod(name = "FallingLeaves_pileRadius", global = true)
+    public static double pileRadius(double n) {
+        Region r = FallingLeaves.region();
+        return r == null ? 0 : r.pileRadius((long) Math.max(0.0, n));
+    }
+
+    /** Thick layers and raked piles drawn as a mesh (default on; off = flat carpet only). */
+    @LuaMethod(name = "FallingLeaves_pileMesh", global = true)
+    public static String pileMesh(boolean on) {
+        LeafRender.piles = on;
+        return "pile mesh " + (on ? "on" : "off");
+    }
+
+    @LuaMethod(name = "FallingLeaves_lastRake", global = true)
+    public static String lastRake() {
+        Region r = FallingLeaves.region();
+        if (r == null) return "no region";
+        return "leaves=" + r.lastRakeLeaves + " apex=" + r.lastRakeApex + " cells=" + r.lastRakeCells;
     }
 
     /** Sandbox values (FallingLeaves_Sandbox.lua): footsteps, raking, rot speed multiplier, leaf fall multiplier. */

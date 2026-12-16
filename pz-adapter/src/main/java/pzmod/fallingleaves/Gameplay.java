@@ -79,14 +79,50 @@ final class Gameplay {
         }
     }
 
-    /** Pile radius of a rake stroke in tiles around the clicked tile: 1 → 3 × 3 tiles. */
-    static final int RAKE_RADIUS = 1;
+    /** Source area of one stroke, tiles per side at most; destination at most this far outside it (Chebyshev). */
+    static final int RAKE_MAX_SIDE = 5;
+    static final int RAKE_REACH = 3;
 
-    /** One rake stroke on world tile (x, y, z), local or relayed from another client. Returns leaves moved. */
-    static long rake(int x, int y, int z, int radius) {
+    /**
+     * One rake stroke, local or relayed from another client: the leaves on tiles {@code [x0, x1] × [y0, y1]} of plane
+     * {@code z} into a pile on {@code (dx, dy)} (D34). Returns leaves moved.
+     */
+    static long rake(int x0, int y0, int x1, int y1, int z, int dx, int dy) {
         if (!raking || !FallingLeaves.active()) return 0;
         Region r = FallingLeaves.region();
         if (r == null) return 0;
-        return r.rake(x, y, z, Math.max(0, Math.min(3, radius)));
+        int ax = Math.min(x0, x1), bx = Math.max(x0, x1), ay = Math.min(y0, y1), by = Math.max(y0, y1);
+        if (bx - ax >= RAKE_MAX_SIDE || by - ay >= RAKE_MAX_SIDE) return 0;
+        int far = Math.max(Math.max(ax - dx, dx - bx), Math.max(ay - dy, dy - by));
+        if (far > RAKE_REACH) return 0;
+        return r.rake(ax, ay, bx, by, z, dx, dy);
+    }
+
+    /** Leaves in one sack (D35): ~2 kg, 20 % of a composter. */
+    static final int SACK_LEAVES = 1000;
+
+    static long leavesAround(int x, int y, int z) {
+        Region r = FallingLeaves.active() ? FallingLeaves.region() : null;
+        return r == null ? -1 : r.leavesAround(x, y, z);
+    }
+
+    static String sackColours(int x, int y, int z) {
+        Region r = FallingLeaves.active() ? FallingLeaves.region() : null;
+        return r == null ? "" : r.sackColours(x, y, z, SACK_LEAVES);
+    }
+
+    /** Fills a sack from around (x, y, z): local or relayed. Returns leaves taken. */
+    static long takeLeaves(int x, int y, int z, int n) {
+        if (!raking) return 0;
+        Region r = FallingLeaves.active() ? FallingLeaves.region() : null;
+        return r == null ? 0 : r.takeLeaves(x, y, z, Math.max(0, Math.min(SACK_LEAVES, n)));
+    }
+
+    /** Empties a sack onto (x, y, z): local or relayed. Returns leaves laid. */
+    static long dropLeaves(int x, int y, int z, int n, String colours) {
+        if (!raking) return 0;
+        Region r = FallingLeaves.active() ? FallingLeaves.region() : null;
+        return r == null ? 0 : r.dropLeaves(x, y, z, Math.max(0, Math.min(SACK_LEAVES, n)), colours);
     }
 }
+

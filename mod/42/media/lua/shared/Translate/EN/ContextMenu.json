@@ -1,3 +1,9 @@
 {
-    "ContextMenu_FallingLeaves_Rake": "Rake Leaves"
+    "ContextMenu_FallingLeaves_Rake": "Rake Leaves",
+    "ContextMenu_FallingLeaves_RakeFrom": "Rake From Here",
+    "ContextMenu_FallingLeaves_RakeTo": "Pile Leaves Here",
+    "ContextMenu_FallingLeaves_PackLeaves": "Pack Leaves into Sack",
+    "ContextMenu_FallingLeaves_EmptyLeaves": "Empty Leaves Here",
+    "ContextMenu_FallingLeaves_AddLeafSacks": "Add Sacks of Leaves",
+    "ContextMenu_FallingLeaves_NotEnoughLeaves": "Not enough leaves here: %1 of %2"
 }

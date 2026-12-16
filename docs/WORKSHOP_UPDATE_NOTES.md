@@ -6,7 +6,12 @@ Player-facing notes for each upload (English, BBCode-ready). Newest first.
 
 - Walking on a thick layer of fallen leaves now rustles, for players and zombies.
 - Rake leaves: with a leaf rake or a rake in your inventory, right-click the ground where leaves lie and pick
-  "Rake Leaves" to gather the leaves around into a pile. In multiplayer everyone sees the pile.
+  "Rake Leaves". Choose the area to rake (1x1, 3x3 or 5x5, R to change), then the tile for the pile. The leaves
+  form a real heap sized by how many you raked: a cone in the open, leaning against walls, filling corners and
+  draping over curbs. Rake more onto it and it grows. In multiplayer everyone sees the pile.
+- Sacks of leaves: with an empty sack, right-click a pile and pick "Pack Leaves into Sack" (1000 leaves a sack).
+  Put sacks into a composter (right-click it: "Add Sacks of Leaves"): each becomes 20% compost and you get the
+  empty sack back. Or "Empty Leaves Here" to pour a sack out as a pile anywhere.
 - Sandbox page "Falling Leaves": footsteps, raking, leaf fall amount, leaf rot speed.
 - Options > Mods > Falling Leaves: on/off, leaf fall, how many leaves can fly at once, leaves on the ground and on roofs.
 - English and Russian translations.

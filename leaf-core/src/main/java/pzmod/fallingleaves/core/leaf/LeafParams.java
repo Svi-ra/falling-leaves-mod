@@ -128,6 +128,16 @@ public final class LeafParams {
     /** Reach of the eddy pull towards obstacles, metres. */
     public float attractRadius = 4f;
 
+    // --- raked piles (D34) ---
+    /**
+     * A raked pile is loose: a leaf in it takes this many times the room of a leaf lying flat ({@link #leafLayer}).
+     * The pile is shaped and drawn with it (visual thickness = count · leafLayer · pileBulk); the deposit keeps plain
+     * counts, so its slope in leaf layers is pileBulk times shallower and {@code relax} leaves the pile alone.
+     */
+    public float pileBulk = 4f;
+    /** Side slope of a raked pile, degrees (loose dry leaves). */
+    public float pileSlopeDeg = 35f;
+
     /** Time constants for leaves to soak up rain and to dry, seconds. */
     public float wettingTime = 60f;
     public float dryingTime = 7200f;
@@ -188,6 +198,8 @@ public final class LeafParams {
         attractRadius = clamp(attractRadius, 0.25f, 10f);
         creepDistMin = clamp(creepDistMin, 0.01f, 3f);
         creepDistMax = clamp(creepDistMax, creepDistMin, 3f);
+        pileBulk = clamp(pileBulk, 1f, 50f);
+        pileSlopeDeg = clamp(pileSlopeDeg, 5f, 70f);
         wettingTime = clamp(wettingTime, 1f, 1e6f);
         dryingTime = clamp(dryingTime, 1f, 1e7f);
         rotHalfLifeDays = clamp(rotHalfLifeDays, 0.1f, 10000f);

@@ -20,6 +20,8 @@ import zombie.core.textures.TextureID;
  *     ({@code glBlendFuncSeparate(SRC_ALPHA, 1−SRC_ALPHA, ONE, 1−SRC_ALPHA)}): the slot holds leaves over nothing.</li>
  * <li><b>Carpet</b>: one quad per square of each baked tile, vertex light per corner, premultiplied blending, depth
  *     test without depth writes (the carpet is a floor decal; leaves drawn after it must not lose to its edges).</li>
+ * <li><b>Piles</b> (D34): thick layers as a heightfield, one quad per subcell, textured with the same carpet atlas
+ *     (top-down), shaded by slope; depth test and depth writes — a pile is a solid that hides what is behind it.</li>
  * <li><b>Leaves</b>: live lying and moving leaves, one quad each, depth test {@code GL_LEQUAL} with depth writes, like
  *     the trees ({@code FBORenderTrees.renderTree}), so the translucent pass drawn after us occludes correctly.</li>
  * </ol>
@@ -56,6 +58,13 @@ final class LeafDrawer extends TextureDraw.GenericDrawer {
     int tileCount;
     TextureID atlasTexture;
 
+    // pile meshes: one quad per subcell, same layout as the carpet quads
+    final int meshCapacity;
+    final float[] meshPos;
+    final float[] meshUv;
+    final float[] meshRgb;
+    int meshCount;
+
     // bake jobs: quads in atlas pixels, one scissored slot per job
     final int bakeCapacity;
     /** per quad: 4 × (x, y). */
@@ -69,7 +78,7 @@ final class LeafDrawer extends TextureDraw.GenericDrawer {
     boolean clearAtlas;
     TextureFBO fbo;
 
-    LeafDrawer(int capacity, int tileCapacity, int bakeCapacity) {
+    LeafDrawer(int capacity, int tileCapacity, int bakeCapacity, int meshCapacity) {
         this.capacity = capacity;
         pos = new float[capacity * 12];
         uv = new float[capacity * 4];
@@ -78,13 +87,17 @@ final class LeafDrawer extends TextureDraw.GenericDrawer {
         tilePos = new float[tileCapacity * 12];
         tileUv = new float[tileCapacity * 8];
         tileRgb = new float[tileCapacity * 12];
+        this.meshCapacity = meshCapacity;
+        meshPos = new float[meshCapacity * 12];
+        meshUv = new float[meshCapacity * 8];
+        meshRgb = new float[meshCapacity * 12];
         this.bakeCapacity = bakeCapacity;
         bakePos = new float[bakeCapacity * 8];
         bakeUv = new float[bakeCapacity * 4];
     }
 
     void reset() {
-        count = tileCount = bakeCount = jobs = 0;
+        count = tileCount = meshCount = bakeCount = jobs = 0;
         clearAtlas = false;
         fbo = null;
     }
@@ -101,7 +114,7 @@ final class LeafDrawer extends TextureDraw.GenericDrawer {
                 GLStateRenderThread.restore();
             }
         }
-        if (count == 0 && tileCount == 0) return;
+        if (count == 0 && tileCount == 0 && meshCount == 0) return;
         Core core = Core.getInstance();
         boolean pushed = false;
         try {
@@ -127,6 +140,27 @@ final class LeafDrawer extends TextureDraw.GenericDrawer {
                 vb.setUserDepth(0f);
                 float[] p = tilePos, t = tileUv, c = tileRgb;
                 for (int q = 0; q < tileCount; q++) {
+                    vb.reserve(4);
+                    for (int k = 0; k < 4; k++) {
+                        int o = q * 12 + k * 3, u = q * 8 + k * 2;
+                        vb.addElement(p[o], p[o + 1], p[o + 2], t[u], t[u + 1], c[o], c[o + 1], c[o + 2], 1f);
+                    }
+                }
+                vb.endRun();
+                vb.flush();
+            }
+
+            if (meshCount > 0 && atlasTexture != null) {
+                GL11.glDepthMask(true);
+                GL11.glBlendFunc(GL11.GL_ONE, GL11.GL_ONE_MINUS_SRC_ALPHA);
+                vb.startRun(vb.formatPositionColorUv);
+                vb.setMode(MODE_QUADS);
+                vb.setTextureID(atlasTexture);
+                vb.setMinMagFilters(GL_LINEAR, GL_LINEAR);
+                vb.setDepthTest(true);
+                vb.setUserDepth(0f);
+                float[] p = meshPos, t = meshUv, c = meshRgb;
+                for (int q = 0; q < meshCount; q++) {
                     vb.reserve(4);
                     for (int k = 0; k < 4; k++) {
                         int o = q * 12 + k * 3, u = q * 8 + k * 2;

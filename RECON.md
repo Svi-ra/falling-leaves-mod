@@ -254,3 +254,26 @@ Vineflower (которым сделана 42.22 в pz MCP) не совпадаю
 - Игровое время: `GameTime.getWorldAgeHours()` (`GameTime.java:899`), растёт и во сне.
 - В отладочном запуске ошибка Lua из команды TestBridge останавливает игру в отладчике («Break On Error»), команды
   не принимаются до нажатия ▶.
+
+## 14. Факты Этапа 8: курсоры, компостер, мешки (по коду 42.23, проверено в игре 2026-12-16)
+
+- **Курсоры.** `ISBuildingObject` определён в `server/BuildingObjects`, а `server/` грузится после `client/`:
+  `require "BuildingObjects/ISBuildingObject"` из `client/` падает (`attempted index: derive of non-table`). Курсор
+  кладём в `server/`, как ванильный `ISPickDungCursor` (`server/Animal`). Клавиша R доходит до `drag:rotateKey`
+  через ванильный `OnKeyPressed` для игрока 0 (`ISBuildingObject.lua:607`). `tryBuild` при `ISBuildMenu.cheat` не
+  зовёт `walkTo` (`ISBuildingObject.lua:226`) — в тестовом режиме персонаж не идёт.
+  `renderIsoRect(x, y, z, side, …)` — квадрат от `(x − 1, y − 1)` со стороной `side` (`LuaManager.java:8474`);
+  `renderIsoLine(x, y, z, tx, ty, tz, thickness, r, g, b, a)` (`:8509`); `renderIsoCircle(x, y, z, radius,
+  segments, thickness, r, g, b, a)` (`:8444`).
+- **Компостер.** `IsoCompost.update` (`IsoCompost.java:73-130`, только не на клиенте MP): каждый `Food` без тега
+  `cantcompost`, который гнилой **или** с тегом `iscompostable`, копит `compostTime`; при `compostTime ≥
+  SandboxOptions.getCompostHours()` (по умолчанию 336) даёт `|hungerChange|·2` компоста, при голоде 0 —
+  `weight·10`, до 100; предмет `Use()` и уходит. Ванильные примеры — `Base.Dung_*` (`Food`, `CantEat`,
+  `Tags = base:iscompostable`). Контейнер компостера — `composter`, вместимость из свойства спрайта, иначе 30.
+  Спрайты компостера `camping_01_19/20`, `carpentry_02_116/117` (`MOCompost.lua:29-32`).
+- **ReplaceOnUse.** `InventoryItem.Use` добавляет предмет `ReplaceOnUse` в тот же контейнер, если `bInContainer` ложно
+  (`InventoryItem.java:1297-1305`): мешок листьев, сгнивший в компостере, оставляет там пустой мешок (в игре: так).
+- **perform/complete.** `LuaTimedActionNew.perform` — у действующего клиента (`:163`); `complete` — не на клиенте MP
+  (`:174`): на сервере (`NetTimedAction.perform` зовёт `complete`, `NetTimedAction.java:135`) и в SP. Действие без
+  `complete` — клиентское (`:82`). Сервер собирает действие заново из аргументов `new` — действия с `complete`
+  лежат в `shared/`.

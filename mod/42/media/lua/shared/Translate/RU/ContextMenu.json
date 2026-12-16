@@ -1,3 +1,9 @@
 {
-    "ContextMenu_FallingLeaves_Rake": "Сгрести листья"
+    "ContextMenu_FallingLeaves_Rake": "Сгрести листья",
+    "ContextMenu_FallingLeaves_RakeFrom": "Сгрести отсюда",
+    "ContextMenu_FallingLeaves_RakeTo": "Сложить кучу здесь",
+    "ContextMenu_FallingLeaves_PackLeaves": "Набить мешок листьями",
+    "ContextMenu_FallingLeaves_EmptyLeaves": "Высыпать листья сюда",
+    "ContextMenu_FallingLeaves_AddLeafSacks": "Положить мешки с листьями",
+    "ContextMenu_FallingLeaves_NotEnoughLeaves": "Мало листьев: %1 из %2"
 }

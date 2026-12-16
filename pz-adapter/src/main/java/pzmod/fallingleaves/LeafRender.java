@@ -47,6 +47,16 @@ final class LeafRender {
     /** Leaves baked per frame at most. */
     static final int MAX_BAKE_QUADS = 6000;
     static final int BAKES_PER_FRAME = 3;
+    /** Pile-mesh quads (subcells) per frame at most (D34). */
+    static final int MAX_MESH_QUADS = 6000;
+    /** A layer is drawn as a mesh where it stands at least this high, metres (visual, with LeafParams.pileBulk). */
+    static final float MESH_MIN_M = 0.04f;
+    /**
+     * Light direction for pile shading (world x, y, z): from the viewer's left (+y, a little −x), 55° up. The camera
+     * looks from +x+y, so the slopes it sees are lit and the far ones (hidden anyway) are in shade; light from
+     * behind (−x−y, tried first) made the seen side of every pile near black (in game 2026-12-16).
+     */
+    private static final float SUN_X = -0.1502f, SUN_Y = 0.5507f, SUN_Z = 0.8211f;
     /** Rebake a tile when this many of its leaves are live, or any after {@link #FRESH_S} seconds. */
     static final int LIVE_MAX = 40;
     static final float FRESH_S = 1.5f;
@@ -63,6 +73,10 @@ final class LeafRender {
     static volatile boolean lying = true;
     /** Lying leaves on flat roofs (mod option); off = they are simulated but not drawn. */
     static volatile boolean roofs = true;
+    /** Thick layers and raked piles as a mesh (D34; Lua FallingLeaves_pileMesh). */
+    static volatile boolean piles = true;
+    static volatile int lastMesh;
+    static volatile float msMesh;
     static volatile boolean carpetsOn = true;
     /** Set from Lua when the look changes (leaf size, carpets toggled): every tile is baked again. */
     static volatile boolean rebakeAll;
@@ -128,11 +142,11 @@ final class LeafRender {
             if (r == null || !load()) return;
             long t0 = System.nanoTime();
             LeafDrawer d = pool.poll();
-            if (d == null) d = new LeafDrawer(MAX_QUADS, MAX_TILE_QUADS, MAX_BAKE_QUADS);
+            if (d == null) d = new LeafDrawer(MAX_QUADS, MAX_TILE_QUADS, MAX_BAKE_QUADS, MAX_MESH_QUADS);
             d.reset();
             fill(r, playerIndex, d);
             fillMs = (System.nanoTime() - t0) / 1e6f;
-            if (d.count == 0 && d.tileCount == 0 && d.jobs == 0) {
+            if (d.count == 0 && d.tileCount == 0 && d.meshCount == 0 && d.jobs == 0) {
                 release(d);
                 return;
             }
@@ -248,7 +262,7 @@ final class LeafRender {
                     L.wetness(i), offX, offY, bias);
         }
         int moving = d.count;
-        lastTiles = lastBakes = lastBakeQuads = 0;
+        lastTiles = lastBakes = lastBakeQuads = lastMesh = 0;
         if (lying) lyingLeaves(d, r, cell, m, playerIndex, fs.camCharacterX, fs.camCharacterY, offX, offY,
                 x0, x1, y0, y1, size, bias, zoom);
         lastLying = d.count - moving;
@@ -355,6 +369,17 @@ final class LeafRender {
                 if (!e.baked || e.mask == 0 || e.level == Carpets.LOOSE) continue;
                 carpetQuads(d, e, cell, playerIndex, offX, offY, x0, x1, y0, y1, bias, shade);
             }
+            long pm = System.nanoTime();
+            if (piles) {
+                float unit = g.layer * sim.params.pileBulk;
+                for (int i = 0; i < nv && d.meshCount < d.meshCapacity; i++) {
+                    Carpets.Entry e = visible[i];
+                    if (!e.baked || e.slot < 0 || e.level == Carpets.LOOSE) continue;
+                    pileMesh(d, g, ox, oy, unit, e, cell, playerIndex, offX, offY, x0, x1, y0, y1, bias, shade);
+                }
+            }
+            lastMesh = d.meshCount;
+            msMesh = (System.nanoTime() - pm) / 1e6f;
         }
 
         long p3 = System.nanoTime();
@@ -461,6 +486,109 @@ final class LeafRender {
             }
             lastTiles++;
         }
+    }
+
+    private static final float[] meshH = new float[4];
+
+    /**
+     * Pile mesh of one baked carpet tile (D34): every subcell of the tile's plane whose 3 × 3 neighbourhood holds a
+     * layer at least {@link #MESH_MIN_M} high (visual, {@code count · layer · pileBulk}) becomes a quad; its corners
+     * stand at the mean surface of the subcells around them on the same plane (walls and other planes left out), so
+     * the mesh is continuous and runs down to the carpet at its rim, leans on walls and steps with curbs. Texture:
+     * the tile's own top-down bake; shade: the square light at each corner × slope towards {@link #SUN_X}.
+     */
+    private static void pileMesh(LeafDrawer d, DepositGrid g, float ox, float oy, float unit, Carpets.Entry e,
+                                 IsoCell cell, int playerIndex, float offX, float offY, float x0, float x1, float y0,
+                                 float y1, float bias, float shade) {
+        float c = g.cell;
+        float tx = e.wtx * Carpets.TILE_M, ty = e.wty * Carpets.TILE_M, plane = Carpets.planeZ(e.level);
+        int gi0 = Math.round((tx - ox) / c), gj0 = Math.round((ty - oy) / c);
+        int n = Math.round(Carpets.TILE_M / c), per = DepositGrid.TILE;
+        int minCount = (int) Math.ceil(MESH_MIN_M / unit);
+        int px = CarpetAtlas.x(e.slot, e.fine), py = CarpetAtlas.y(e.slot, e.fine);
+        for (int bj = 0; bj < n / per; bj++)
+            for (int bi = 0; bi < n / per; bi++) {
+                // 1 m deposit tiles: skip unless it or a neighbour holds enough leaves for one thick subcell
+                int dti = (gi0 + bi * per) / per, dtj = (gj0 + bj * per) / per;
+                if (gi0 + bi * per < 0 || gj0 + bj * per < 0) continue;
+                boolean any = false;
+                for (int nj = -1; nj <= 1 && !any; nj++)
+                    for (int ni = -1; ni <= 1 && !any; ni++) {
+                        int a = dti + ni, b = dtj + nj;
+                        if (a >= 0 && b >= 0 && a < g.tilesX && b < g.tilesY && g.tileCount(a, b) >= minCount) any = true;
+                    }
+                if (!any) continue;
+                for (int jj = 0; jj < per; jj++)
+                    for (int ii = 0; ii < per; ii++) {
+                        int i = gi0 + bi * per + ii, j = gj0 + bj * per + jj;
+                        if (!g.inside(i, j) || !onPlane(g, i, j, e.level)) continue;
+                        int peak = 0;
+                        for (int nj = -1; nj <= 1; nj++)
+                            for (int ni = -1; ni <= 1; ni++)
+                                if (g.inside(i + ni, j + nj) && onPlane(g, i + ni, j + nj, e.level))
+                                    peak = Math.max(peak, g.count(i + ni, j + nj));
+                        if (peak < minCount) continue;
+                        if (d.meshCount >= d.meshCapacity) return;
+                        float wx0 = ox + i * c, wy0 = oy + j * c;
+                        // corners: top (i, j), right (i+1, j), bottom (i+1, j+1), left (i, j+1)
+                        for (int k = 0; k < 4; k++) {
+                            int vi = i + (k == 1 || k == 2 ? 1 : 0), vj = j + (k >= 2 ? 1 : 0);
+                            meshH[k] = cornerHeight(g, vi, vj, e.level, unit);
+                        }
+                        float sxl = LeafQuad.screenX(wx0, wy0 + c, offX), sxr = LeafQuad.screenX(wx0 + c, wy0, offX);
+                        float top = LeafQuad.screenY(wx0, wy0, plane + Math.max(meshH[0], Math.max(meshH[1], Math.max(meshH[2], meshH[3]))), offY);
+                        float bottom = LeafQuad.screenY(wx0 + c, wy0 + c, plane, offY);
+                        if (sxr < x0 || sxl > x1 || bottom < y0 || top > y1) continue;
+                        float dzdx = ((meshH[1] - meshH[0]) + (meshH[2] - meshH[3])) / (2f * c);
+                        float dzdy = ((meshH[3] - meshH[0]) + (meshH[2] - meshH[1])) / (2f * c);
+                        float inv = 1f / (float) Math.sqrt(dzdx * dzdx + dzdy * dzdy + 1f);
+                        float lambert = Math.max(0f, (-dzdx * SUN_X - dzdy * SUN_Y + SUN_Z) * inv);
+                        float k0 = Math.min(1.25f, 0.45f + 0.55f * lambert / SUN_Z) * shade;
+                        int q = d.meshCount;
+                        boolean hidden = false;
+                        for (int k = 0; k < 4 && !hidden; k++) {
+                            float wx = wx0 + (k == 1 || k == 2 ? c : 0f), wy = wy0 + (k >= 2 ? c : 0f), z = plane + meshH[k];
+                            bilinearLight(cell, wx, wy, e.level, playerIndex);
+                            if (lastSnow) {
+                                hidden = true;
+                                break;
+                            }
+                            int o = q * 12 + k * 3, u = q * 8 + k * 2;
+                            d.meshPos[o] = LeafQuad.screenX(wx, wy, offX);
+                            d.meshPos[o + 1] = LeafQuad.screenY(wx, wy, z, offY);
+                            d.meshPos[o + 2] = LeafQuad.vertexZ(LeafQuad.depthAt(depthBase, wx, wy, z) - bias);
+                            d.meshUv[u] = Carpets.texcoord(wx, tx, px, e.fine);
+                            d.meshUv[u + 1] = Carpets.texcoord(wy, ty, py, e.fine);
+                            d.meshRgb[o] = light[0] * k0;
+                            d.meshRgb[o + 1] = light[1] * k0;
+                            d.meshRgb[o + 2] = light[2] * k0;
+                        }
+                        if (!hidden) d.meshCount++;
+                    }
+            }
+    }
+
+    private static boolean onPlane(DepositGrid g, int i, int j, int level) {
+        return g.hasFloor(i, j) && Carpets.levelOf(g.base(i, j)) == level;
+    }
+
+    /**
+     * Height above the plane of grid corner {@code (vi, vj)}: the mean visual surface of the up to four subcells that
+     * meet there on that plane — their floor offset (a curb's top, a roof's lift) plus their leaves.
+     */
+    private static float cornerHeight(DepositGrid g, int vi, int vj, int level, float unit) {
+        float sum = 0f, planeBase = Carpets.planeZ(level);
+        int n = 0;
+        for (int dj = -1; dj <= 0; dj++)
+            for (int di = -1; di <= 0; di++) {
+                int i = vi + di, j = vj + dj;
+                if (!g.inside(i, j) || !onPlane(g, i, j, level)) continue;
+                float rel = g.base(i, j) - planeBase;
+                if (level >= 1 && rel >= TileObstacles.ROOF_LIFT - 0.05f) rel -= TileObstacles.ROOF_LIFT; // roof floors sit ROOF_LIFT up (D30)
+                sum += Math.max(0f, rel) + g.count(i, j) * unit;
+                n++;
+            }
+        return n == 0 ? 0f : sum / n;
     }
 
     /** Screen box of tile (tx, ty) on a plane {@code pz} pixels up, plus {@code up} pixels above it, meets the view. */
@@ -583,7 +711,7 @@ final class LeafRender {
         return "quads=" + lastQuads + " lyingQuads=" + lastLying + " tileQuads=" + lastTiles + " bakes=" + lastBakes
                 + " snowHidden=" + lastSnowHidden + " bakeQuads=" + lastBakeQuads + " slots=" + carpets.atlas.used() + " tiles=" + visibleTiles
                 + " fillMs=" + fillMs + " scanMs=" + msScan + " bakeMs=" + msBake + " carpetMs=" + msCarpet
-                + " liveMs=" + msLive + " hooks=" + hookCalls
+                + " liveMs=" + msLive + " meshQuads=" + lastMesh + " meshMs=" + msMesh + " hooks=" + hookCalls
                 + (carpetFailed ? " carpet=failed" : !carpetsOn ? " carpet=off" : "")
                 + (loadFailed ? " atlas=missing" : manifest == null ? " atlas=not-loaded" : "");
     }

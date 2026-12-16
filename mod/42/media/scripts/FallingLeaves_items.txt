@@ -1,0 +1,26 @@
+module FallingLeaves
+{
+    imports
+    {
+        Base
+    }
+
+    /* A burlap sack of raked leaves (DECISIONS D35). Food so that a composter takes it: IsoCompost composts Food
+       tagged iscompostable after the sandbox CompostHours, worth Weight x 10 (hunger change 0): 20 % a sack
+       (IsoCompost.java:94-110, 42.23). Used up there, it leaves an empty sack in the composter (ReplaceOnUse,
+       InventoryItem.java:1297). CantEat: no eat option. Never rots (no DaysFresh). */
+    item LeafSack
+    {
+        DisplayCategory = Gardening,
+        ItemType = base:food,
+        Weight = 2.0,
+        Icon = FallingLeavesSack,
+        CantEat = true,
+        Tags = base:iscompostable,
+        ReplaceOnUse = Base.EmptySandbag,
+        ReplaceInPrimaryHand = Bag_Sandbag_RHand holdingbagright,
+        ReplaceInSecondHand = Bag_Sandbag_LHand holdingbagleft,
+        Tooltip = Tooltip_FallingLeaves_LeafSack,
+        WorldStaticModel = SandBag,
+    }
+}

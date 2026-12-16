@@ -15,6 +15,7 @@ import zombie.pathfind.VehiclePoly;
 import zombie.vehicles.BaseVehicle;
 import pzmod.fallingleaves.core.collide.ObstacleGrid;
 import pzmod.fallingleaves.core.deposit.DepositCodec;
+import pzmod.fallingleaves.core.deposit.PileShaper;
 import pzmod.fallingleaves.core.deposit.WarmStart;
 import pzmod.fallingleaves.core.leaf.LeafParams;
 import pzmod.fallingleaves.core.leaf.LeafSim;
@@ -271,35 +272,221 @@ final class Region {
         return n;
     }
 
-    /** Pile radius of a rake stroke, subcells (0.375 m). */
-    static final float RAKE_PILE = 3f;
+    /** Highest floor step a raked pile spreads over, metres: curbs (0.15 m) yes, raised lawns and roof edges no. */
+    static final float PILE_STEP = 0.2f;
+    /** Reach of a pile's shape search, subcells (3 m): a pile of ~40 000 leaves on open ground. */
+    static final int PILE_RADIUS = 24;
+    private final PileShaper pile = new PileShaper(PILE_RADIUS, 0x1eaf);
+    /** Last stroke, for stats: leaves moved, pile apex (m) and subcells covered. */
+    long lastRakeLeaves;
+    float lastRakeApex;
+    int lastRakeCells;
 
     /**
-     * Rake (Stage 8, plan §3.11): the leaves lying on the {@code (2r+1)²} tiles around world tile {@code (x, y)} on the
-     * floor plane of that tile go into one pile in its middle ({@link pzmod.fallingleaves.core.deposit.DepositGrid#gather}).
-     * Only leaves on plane {@code z}; the tiles outside the window are left alone. Returns how many leaves moved.
+     * Rake stroke (Stage 8, D34): the leaves lying on world tiles {@code [x0, x1] × [y0, y1]} on floor plane {@code z}
+     * become one pile on tile {@code (dx, dy)} of the same plane, shaped by {@link PileShaper}: a cone in the open,
+     * leaning on walls and into corners, draped over curbs. Tiles outside the window are left alone. Returns how many
+     * leaves moved; 0 when the destination has no floor of plane {@code z} (then nothing is taken).
      */
-    long rake(int x, int y, int z, int r) {
+    long rake(int x0, int y0, int x1, int y1, int z, int dx, int dy) {
+        var d = sim.deposit;
+        int centre = pileCentre(dx, dy, z);
+        if (centre < 0) return 0;
+        int ci = centre % d.width, cj = centre / d.width;
+        int i0 = Math.round((Math.min(x0, x1) - sim.originX()) / CELL), j0 = Math.round((Math.min(y0, y1) - sim.originY()) / CELL);
+        int i1 = Math.round((Math.max(x0, x1) + 1 - sim.originX()) / CELL) - 1, j1 = Math.round((Math.max(y0, y1) + 1 - sim.originY()) / CELL) - 1;
+        float plane = d.base(ci, cj);
+        var p = sim.params;
+        pile.take(d, i0, j0, i1, j1, plane, PILE_STEP);
+        long n = pile.place(d, ci, cj, (float) Math.tan(Math.toRadians(p.pileSlopeDeg)), p.pileBulk, PILE_STEP);
+        lastRakeLeaves = n;
+        lastRakeApex = pile.lastApex;
+        lastRakeCells = pile.lastCells;
+        return n;
+    }
+
+    /**
+     * Where a pile on world tile {@code (x, y)} of plane {@code z} is centred, as {@code i + j·width}; −1 when the tile
+     * is outside the window or has no floor of that plane. Leaves raked onto a tile by a wall, a fence or into a corner
+     * go up against it (D34): the centre moves from the tile's middle towards the blocked subcells in and just around
+     * the tile (their mean direction), as far as the floor of the plane goes. In the open it stays in the middle; on a
+     * tree trunk or post in the middle it is the nearest floor subcell (seen in game 2026-12-16 under a dogwood).
+     */
+    int pileCentre(int x, int y, int z) {
         var d = sim.deposit;
         int ti = Math.round((x - sim.originX()) / CELL), tj = Math.round((y - sim.originY()) / CELL);
-        if (!d.inside(ti, tj) || !d.inside(ti + SUB - 1, tj + SUB - 1)) return 0;
-        // the pile goes on the floor subcell of plane z nearest the tile's middle (a tree trunk, a post or a
-        // fence may stand in the middle; seen in game 2026-12-16 under a dogwood)
-        int ci = -1, cj = -1, best = Integer.MAX_VALUE;
+        if (!d.inside(ti, tj) || !d.inside(ti + SUB - 1, tj + SUB - 1)) return -1;
+        // mean direction from the tile's middle to blocked subcells (wall, fence, other plane) within 2 of the tile
+        float mid = 0.5f * (SUB - 1), vx = 0f, vy = 0f;
+        for (int j = tj - 2; j < tj + SUB + 2; j++)
+            for (int i = ti - 2; i < ti + SUB + 2; i++) {
+                if (d.inside(i, j) && d.hasFloor(i, j) && Carpets.levelOf(d.base(i, j)) == z) continue;
+                float ox = i - ti - mid, oy = j - tj - mid, r2 = ox * ox + oy * oy;
+                vx += ox / r2;
+                vy += oy / r2;
+            }
+        float len = (float) Math.sqrt(vx * vx + vy * vy);
+        if (len > 0.05f) {
+            // walk from the middle towards them; the last floor subcell of the plane before the edge or a block
+            float ux = vx / len, uy = vy / len;
+            int at = -1;
+            for (float t = 0f; t <= SUB; t += 0.5f) {
+                int i = ti + Math.round(mid + ux * t), j = tj + Math.round(mid + uy * t);
+                if (i < ti || j < tj || i >= ti + SUB || j >= tj + SUB) break;
+                if (!d.hasFloor(i, j) || Carpets.levelOf(d.base(i, j)) != z) {
+                    if (at >= 0) break;
+                    continue; // still inside a trunk in the middle
+                }
+                at = i + j * d.width;
+            }
+            if (at >= 0) return at;
+        }
+        int best = Integer.MAX_VALUE, at = -1;
         for (int j = tj; j < tj + SUB; j++)
             for (int i = ti; i < ti + SUB; i++) {
-                if (Carpets.levelOf(d.base(i, j)) != z) continue;
+                if (!d.hasFloor(i, j) || Carpets.levelOf(d.base(i, j)) != z) continue;
                 int di = 2 * (i - ti) - (SUB - 1), dj = 2 * (j - tj) - (SUB - 1), dd = di * di + dj * dj;
                 if (dd < best) {
                     best = dd;
-                    ci = i;
-                    cj = j;
+                    at = i + j * d.width;
                 }
             }
-        if (ci < 0) return 0;
-        int i0 = Math.round((x - r - sim.originX()) / CELL), j0 = Math.round((y - r - sim.originY()) / CELL);
-        int i1 = i0 + (2 * r + 1) * SUB - 1, j1 = j0 + (2 * r + 1) * SUB - 1;
-        return d.gather(i0, j0, i1, j1, ci, cj, RAKE_PILE, sim.params.stepUp);
+        return at;
+    }
+
+    // ---------------------------------------------------------------- sacks (D35)
+
+    /** Subcell rectangle of the 3 × 3 tiles around world tile (x, y), or null outside the window. */
+    private int[] around(int x, int y) {
+        var d = sim.deposit;
+        int i0 = Math.round((x - 1 - sim.originX()) / CELL), j0 = Math.round((y - 1 - sim.originY()) / CELL);
+        int i1 = i0 + 3 * SUB - 1, j1 = j0 + 3 * SUB - 1;
+        if (!d.inside(i0, j0) || !d.inside(i1, j1)) return null;
+        return new int[] {i0, j0, i1, j1};
+    }
+
+    /** Floor height of plane z under tile (x, y): the pile centre's base; NaN without such a floor. */
+    private float planeAt(int x, int y, int z) {
+        int c = pileCentre(x, y, z);
+        return c < 0 ? Float.NaN : sim.deposit.base(c % sim.deposit.width, c / sim.deposit.width);
+    }
+
+    /** Leaves on plane z on the 3 × 3 tiles around (x, y); −1 outside the window. */
+    long leavesAround(int x, int y, int z) {
+        int[] r = around(x, y);
+        float plane = planeAt(x, y, z);
+        if (r == null || Float.isNaN(plane)) return -1;
+        return PileShaper.countOn(sim.deposit, r[0], r[1], r[2], r[3], plane, PILE_STEP);
+    }
+
+    /**
+     * Colours a sack filled at (x, y, z) would get, without taking anything: what {@link #takeLeaves} would take, as
+     * {@code "kind:count;..."} (at most 8 kinds, most common first) and {@code "|wetness"}. Empty when there are none.
+     */
+    String sackColours(int x, int y, int z, int n) {
+        int[] r = around(x, y);
+        float plane = planeAt(x, y, z);
+        if (r == null || Float.isNaN(plane)) return "";
+        var d = sim.deposit;
+        // take into a scratch shaper on a copy of the counts? Cheaper: take, read, put back exactly where they were.
+        long[] byKind = new long[256];
+        double wet = 0;
+        long seen = 0;
+        int[] cnt = new int[(r[2] - r[0] + 1) * (r[3] - r[1] + 1)];
+        // thickest first, as takeLeaves
+        int w = r[2] - r[0] + 1;
+        for (int j = r[1]; j <= r[3]; j++)
+            for (int i = r[0]; i <= r[2]; i++)
+                if (d.hasFloor(i, j) && Math.abs(d.base(i, j) - plane) <= PILE_STEP) cnt[(i - r[0]) + (j - r[1]) * w] = d.count(i, j);
+        while (seen < n) {
+            int best = -1, bc = 0;
+            for (int k = 0; k < cnt.length; k++) if (cnt[k] > bc) { bc = cnt[k]; best = k; }
+            if (best < 0) break;
+            int i = r[0] + best % w, j = r[1] + best / w;
+            int m = (int) Math.min(bc, n - seen);
+            byKind[d.colour(i, j) & 255] += m;
+            wet += (double) d.wetness(i, j) * m;
+            seen += m;
+            cnt[best] = 0;
+        }
+        if (seen == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int t = 0; t < 8; t++) {
+            int bk = -1;
+            for (int k = 0; k < 256; k++) if (byKind[k] > 0 && (bk < 0 || byKind[k] > byKind[bk])) bk = k;
+            if (bk < 0) break;
+            if (sb.length() > 0) sb.append(';');
+            sb.append(bk).append(':').append(byKind[bk]);
+            byKind[bk] = 0;
+        }
+        sb.append('|').append(Math.round(wet / seen * 100) / 100f);
+        return sb.toString();
+    }
+
+    /** Takes up to n leaves of plane z from the 3 × 3 tiles around (x, y), thickest first (into a sack). */
+    long takeLeaves(int x, int y, int z, int n) {
+        int[] r = around(x, y);
+        float plane = planeAt(x, y, z);
+        if (r == null || Float.isNaN(plane) || n <= 0) return 0;
+        pile.discard();
+        long got = pile.takeUpTo(sim.deposit, r[0], r[1], r[2], r[3], plane, PILE_STEP, n);
+        pile.discard();
+        return got;
+    }
+
+    /**
+     * Lays the leaves of a sack as a pile on tile (x, y) of plane z: {@code colours} as {@link #sackColours} wrote
+     * them, scaled to {@code n} leaves. Returns how many were laid (0 when the tile has no floor of that plane).
+     */
+    long dropLeaves(int x, int y, int z, int n, String colours) {
+        int centre = pileCentre(x, y, z);
+        if (centre < 0 || n <= 0) return 0;
+        var d = sim.deposit;
+        pile.discard();
+        float wet = 0f;
+        long total = 0;
+        long[] parts = new long[256];
+        if (colours != null && !colours.isEmpty()) {
+            String[] halves = colours.split("\\|", 2);
+            if (halves.length > 1) try { wet = Float.parseFloat(halves[1]); } catch (NumberFormatException ignored) {}
+            for (String kv : halves[0].split(";")) {
+                String[] p = kv.split(":");
+                if (p.length != 2) continue;
+                try {
+                    int k = Integer.parseInt(p[0].trim()) & 255;
+                    long c = Long.parseLong(p[1].trim());
+                    if (c > 0) { parts[k] += c; total += c; }
+                } catch (NumberFormatException ignored) {}
+            }
+        }
+        if (total == 0) { parts[BROWN_KIND] = 1; total = 1; } // no colours recorded: dry brown
+        long laid = 0;
+        int last = -1;
+        for (int k = 0; k < 256; k++) {
+            if (parts[k] == 0) continue;
+            long m = parts[k] * n / total;
+            pile.hold(k, m, wet);
+            laid += m;
+            last = k;
+        }
+        if (laid < n) pile.hold(last, n - laid, wet);
+        var p = sim.params;
+        long put = pile.place(d, centre % d.width, centre / d.width, (float) Math.tan(Math.toRadians(p.pileSlopeDeg)), p.pileBulk, PILE_STEP);
+        pile.discard(); // nothing may stay held: a full grid around would keep leaves in the shaper forever
+        lastRakeLeaves = put;
+        lastRakeApex = pile.lastApex;
+        lastRakeCells = pile.lastCells;
+        return put;
+    }
+
+    /** Colour byte of a dry brown leaf: the last atlas stage. */
+    static final int BROWN_KIND = 255;
+
+    /** Radius of the cone {@code n} leaves make on open ground, metres (cursor preview). */
+    float pileRadius(long n) {
+        var p = sim.params;
+        double vol = n * sim.deposit.layer * p.pileBulk * CELL * CELL;
+        return (float) Math.cbrt(3.0 * vol / (Math.PI * Math.tan(Math.toRadians(p.pileSlopeDeg))));
     }
 
     /** Removes all leaves (Lua FallingLeaves_clear). */

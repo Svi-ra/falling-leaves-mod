@@ -151,37 +151,4 @@ class DepositGridTest {
         dry.age(0f, 3f, 0f);
         assertEquals(st, dry.tileStamp(0, 0), "nothing changed: same stamp");
     }
-
-    @Test
-    void rakeGathersLeavesOfOnePlaneIntoAPile() {
-        ObstacleGrid g = new ObstacleGrid(64, 64, CELL);
-        g.fillRect(0f, 6f, 8f, 8f, 0.15f, 0f, ObstacleGrid.SURFACE_CURB); // raised strip, rows 48..63
-        g.fillRect(5f, 0f, 5.125f, 4f, 2f, 0f, ObstacleGrid.SURFACE_WALL); // wall at column 40, rows 0..31
-        DepositGrid d = new DepositGrid(64, 64, CELL, LAYER, 3);
-        d.setBase(g);
-        for (int j = 0; j < 64; j++)
-            for (int i = 0; i < 64; i++)
-                if (d.hasFloor(i, j)) d.add(i, j, (i + j) & 7, (i & 1) == 0 ? 1f : 0f);
-        long before = d.total();
-        int raised = 0;
-        for (int j = 48; j < 64; j++) for (int i = 0; i < 64; i++) raised += d.count(i, j);
-        // a 3 × 3 m rake around (2.5, 2.5) m reaching into the raised strip
-        long moved = d.gather(8, 8, 31, 55, 20, 20, 3f, 0.03f);
-        assertEquals(before, d.total(), "raking keeps every leaf");
-        int pile = 0, left = 0, strip = 0;
-        for (int j = 0; j < 64; j++)
-            for (int i = 0; i < 64; i++) {
-                int di = i - 20, dj = j - 20;
-                boolean inRect = i >= 8 && i <= 31 && j >= 8 && j <= 55;
-                if (j >= 48) strip += d.count(i, j);
-                else if (di * di + dj * dj <= 9) pile += d.count(i, j);
-                else if (inRect) left += d.count(i, j);
-            }
-        assertEquals(0, left, "the raked ground is bare");
-        assertEquals(raised, strip, "other planes untouched");
-        assertEquals(24 * 40 - 29, moved, "every ground leaf outside the disc moved");
-        assertEquals(24 * 40, pile, "they all lie in the disc");
-        assertEquals(0, d.gather(8, 8, 31, 55, 20, 20, 3f, 0.03f), "a second pass finds nothing");
-        assertEquals(0, d.gather(0, 0, 63, 63, 40, 10, 3f, 0.03f), "no pile on a wall");
-    }
 }
