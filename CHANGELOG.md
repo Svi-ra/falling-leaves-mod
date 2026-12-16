@@ -4,6 +4,21 @@
 
 ## [Не выпущено]
 
+### Этап 8 — геймплей и настройки (2026-12-16)
+
+- Шаги: по клетке, где лежит ≥ 48 наших листьев, игроки и зомби шуршат листвой, как по ванильным `d_floorleaves`
+  (ZB-хук `@OnExit ParameterFootstepMaterial2.calculateCurrentValue`, заменяется только «ничего» = 0) (D33).
+- Сгребание: с граблями для листьев или обычными граблями — пункт «Сгрести листья» в контекстном меню земли; анимация
+  `Rake`, листья 3 × 3 клеток собираются в кучу на выбранной клетке (`DepositGrid.gather`: число листьев, цвет и
+  влажность сохраняются, другие плоскости не трогаются). Если в середине клетки ствол или столб — куча рядом с ним.
+  В MP сервер ретранслирует удар граблями остальным клиентам, ничего не храня.
+- Песочница (страница «Falling Leaves»): шаги, сгребание, листопад ×, скорость гниения ×.
+- Options > Mods: вкл/выкл, листопад ×, предел летящих листьев (500/1500/3000), листья на земле, на крышах.
+- Переводы EN и RU: `Sandbox`, `UI`, `ContextMenu`, `Mod` (описание мода).
+- Lua: `FallingLeaves_leavesAt`, `FallingLeaves_rake`, `FallingLeaves_sandbox`, `FallingLeaves_options`,
+  `FallingLeaves_footstepLeaves`, `FallingLeaves_footstepProbe`; в `stats()` — `footstepHits`.
+- Тесты: `DepositGridTest.rakeGathersLeavesOfOnePlaneIntoAPile`; `verifyPatches` проверяет и `ParameterFootstepMaterial2`.
+
 ### Этап 7 — клиентский кэш и тёплый старт (2026-12-16)
 
 - Лежащие листья каждого чанка сохраняются на диск вне сейва (`~/Zomboid/FallingLeaves/<режим>/<сейв>/0/`) при

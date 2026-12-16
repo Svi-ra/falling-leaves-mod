@@ -103,7 +103,7 @@ public final class FallingLeaves {
                 + " refreshMs=" + r.lastRefreshMs + " ready=" + r.slotsReady + " loaded=" + r.chunksLoaded + "/" + r.leavesLoaded
                 + " warm=" + r.chunksWarm + " caughtUp=" + r.chunksCaughtUp + " warmLeaves=" + r.leavesWarm
                 + " saved=" + r.chunksSaved + " writes=" + r.cache.writes + " ioPending=" + r.cache.pending()
-                + " applyMs=" + r.lastApplyMs + " " + LeafRender.stats();
+                + " applyMs=" + r.lastApplyMs + " footstepHits=" + Gameplay.footstepHits + " " + LeafRender.stats();
     }
 
     static String edgeRatio() {

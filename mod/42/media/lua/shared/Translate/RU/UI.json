@@ -1,0 +1,17 @@
+{
+    "UI_FallingLeaves_Options": "Falling Leaves",
+    "UI_FallingLeaves_JavaMissing": "Java-часть Falling Leaves не загрузилась (нет ZombieBuddy или его запрос был отклонён). Настройки ниже ни на что не влияют.",
+    "UI_FallingLeaves_Enable": "Включить Falling Leaves",
+    "UI_FallingLeaves_Enable_Tooltip": "Главный выключатель. Выключено: листья не падают и не лежат на земле. Применяется сразу; лежавшие листья вернутся, когда мод снова включат.",
+    "UI_FallingLeaves_Density": "Листопад",
+    "UI_FallingLeaves_Density_Tooltip": "Сколько листьев падает с деревьев, поверх настройки сервера (1 — обычно).",
+    "UI_FallingLeaves_Quality": "Летящих листьев не больше",
+    "UI_FallingLeaves_Quality_Tooltip": "Сколько листьев одновременно может лететь или скользить. Меньше — быстрее на слабых компьютерах; на лежащие листья не влияет.",
+    "UI_FallingLeaves_Quality_Low": "Мало (500)",
+    "UI_FallingLeaves_Quality_Medium": "Средне (1500)",
+    "UI_FallingLeaves_Quality_High": "Много (3000)",
+    "UI_FallingLeaves_Lying": "Листья на земле",
+    "UI_FallingLeaves_Lying_Tooltip": "Рисовать опавшие листья на земле. Выключено: листья по-прежнему падают и копятся, но после приземления не рисуются.",
+    "UI_FallingLeaves_Roofs": "Листья на крышах",
+    "UI_FallingLeaves_Roofs_Tooltip": "Рисовать листья, лежащие на плоских крышах."
+}

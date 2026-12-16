@@ -61,6 +61,8 @@ final class LeafRender {
     /** Lua toggles and tuning (FallingLeaves_render, _leafSize, _depthBias, _lyingLeaves, _carpets). */
     static volatile boolean enabled = true;
     static volatile boolean lying = true;
+    /** Lying leaves on flat roofs (mod option); off = they are simulated but not drawn. */
+    static volatile boolean roofs = true;
     static volatile boolean carpetsOn = true;
     /** Set from Lua when the look changes (leaf size, carpets toggled): every tile is baked again. */
     static volatile boolean rebakeAll;
@@ -286,6 +288,7 @@ final class LeafRender {
                 int levels = 1 | e0.others;
                 for (int lv = 0; lv < Carpets.LEVELS; lv++) {
                     if ((levels & (1 << lv)) == 0) continue;
+                    if (!roofs && lv >= 1 && lv != Carpets.LOOSE) continue;
                     Carpets.Entry e = lv == 0 ? e0 : c.entry(tx, ty, lv);
                     if (lv != 0) Carpets.scan(g, ox, oy, e);
                     if (e.shown == 0) {

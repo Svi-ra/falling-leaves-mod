@@ -232,6 +232,51 @@ public final class DepositGrid {
         return m;
     }
 
+    /**
+     * Raking (plan §3.11, Stage 8): every leaf lying in the rectangle {@code [i0, i1] × [j0, j1]} (clipped to the grid)
+     * on a floor within {@code maxStep} of the floor at {@code (ci, cj)} moves into the disc of {@code radius}
+     * subcells around {@code (ci, cj)}; leaves already in the disc stay. A leaf keeps its colour and wetness, goes to
+     * a random subcell of the disc with a floor on the same plane, and returns to where it was when the disc refuses
+     * it (full). Leaves on other planes (a roof over the yard, the street below a raised lawn) are not touched.
+     * Returns how many leaves moved. In place, no allocation.
+     */
+    public long gather(int i0, int j0, int i1, int j1, int ci, int cj, float radius, float maxStep) {
+        if (!inside(ci, cj) || base[ci + cj * width] == NO_FLOOR) return 0;
+        i0 = Math.max(0, i0);
+        j0 = Math.max(0, j0);
+        i1 = Math.min(width - 1, i1);
+        j1 = Math.min(height - 1, j1);
+        float b0 = base[ci + cj * width];
+        int rc = Math.max(0, (int) Math.ceil(radius));
+        float r2 = radius * radius;
+        long moved = 0;
+        for (int j = j0; j <= j1; j++)
+            for (int i = i0; i <= i1; i++) {
+                int k = i + j * width;
+                int c = count[k];
+                if (c == 0 || Math.abs(base[k] - b0) > maxStep) continue;
+                int di = i - ci, dj = j - cj;
+                if (di * di + dj * dj <= r2) continue;
+                int kind = colour[k] & 0xff;
+                float w = (wet[k] & 0xff) / 255f;
+                int taken = remove(i, j, c);
+                for (int n = 0; n < taken; n++) {
+                    boolean placed = false;
+                    for (int attempt = 0; attempt < 8 && !placed; attempt++) {
+                        int ti = ci + nextInt(2 * rc + 1) - rc, tj = cj + nextInt(2 * rc + 1) - rc;
+                        int ei = ti - ci, ej = tj - cj;
+                        if (ei * ei + ej * ej > r2 || !inside(ti, tj)) continue;
+                        int tk = ti + tj * width;
+                        if (base[tk] == NO_FLOOR || Math.abs(base[tk] - b0) > maxStep) continue;
+                        placed = add(ti, tj, kind, w);
+                    }
+                    if (!placed && !add(ci, cj, kind, w)) add(i, j, kind, w); // the source had a floor: never lost
+                    else moved++;
+                }
+            }
+        return moved;
+    }
+
     /** Receives the leaves {@link #relax} wants to drop over an edge higher than its cliff height. */
     public interface Spill {
         /**

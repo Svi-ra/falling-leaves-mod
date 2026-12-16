@@ -1,0 +1,11 @@
+{
+    "Sandbox_FallingLeaves": "Falling Leaves",
+    "Sandbox_FallingLeaves_Footsteps": "Footsteps on leaves",
+    "Sandbox_FallingLeaves_Footsteps_tooltip": "Players and zombies walking on a thick layer of fallen leaves sound like walking on leaves.",
+    "Sandbox_FallingLeaves_Raking": "Raking leaves",
+    "Sandbox_FallingLeaves_Raking_tooltip": "With a leaf rake or a rake in hand, right-click the ground to gather the leaves around into a pile. In multiplayer every player sees the pile.",
+    "Sandbox_FallingLeaves_LeafFall": "Leaf fall",
+    "Sandbox_FallingLeaves_LeafFall_tooltip": "How many leaves the trees drop in autumn (1 = normal, 0 = none). Players can lower it further in their mod options.",
+    "Sandbox_FallingLeaves_RotSpeed": "Leaf rot speed",
+    "Sandbox_FallingLeaves_RotSpeed_tooltip": "How fast fallen leaves turn brown and rot away (1 = half of them are gone in three weeks, 0 = they never rot)."
+}

@@ -31,6 +31,12 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_save()                   -> write the lying leaves to the client cache and wait (Lua OnSave)
  *   FallingLeaves_clearCache()             -> delete this world's cache files and generate the window again
  *   FallingLeaves_warmLeaves(n)            -> leaves a size-4 tree sheds over an autumn in the warm start (default 6000)
+ *   FallingLeaves_leavesAt(x, y, z)        -> leaves lying on a world tile of floor plane z (-1 outside the window)
+ *   FallingLeaves_rake(x, y, z, r)         -> one rake stroke: tiles within r into a pile on (x, y) (FallingLeaves_Rake.lua)
+ *   FallingLeaves_sandbox(fs, rake, rot, fall) -> sandbox values (FallingLeaves_Sandbox.lua)
+ *   FallingLeaves_options(max, lying, roofs)   -> mod options (FallingLeaves_Options.lua)
+ *   FallingLeaves_footstepLeaves(n)        -> leaves on a tile from which steps sound like leaves (default 48)
+ *   FallingLeaves_footstepProbe()          -> player 1's FootstepMaterial2 as FMOD gets it (tests)
  * </pre>
  * Lua needs the parentheses: {@code FallingLeaves_status} alone is a syntax error in the console.
  */
@@ -186,6 +192,71 @@ public final class LuaApi {
     public static String warmLeaves(double n) {
         Region.warmPerTree = (int) Math.max(0.0, Math.min(100000.0, n));
         return "warm start: " + Region.warmPerTree + " leaves per size-4 tree and autumn";
+    }
+
+    /** Leaves lying on world tile (x, y) on floor plane z (0 ground, 1–2 flat roofs); −1 outside the leaf window. */
+    @LuaMethod(name = "FallingLeaves_leavesAt", global = true)
+    public static double leavesAt(double x, double y, double z) {
+        Region r = FallingLeaves.region();
+        if (r == null || !FallingLeaves.active()) return -1;
+        try {
+            return r.leavesOnTile((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z));
+        } catch (Throwable t) {
+            FallingLeaves.fail("leavesAt", t);
+            return -1;
+        }
+    }
+
+    /** One rake stroke: leaves on the tiles within r of (x, y, z) go into a pile on (x, y). Returns leaves moved. */
+    @LuaMethod(name = "FallingLeaves_rake", global = true)
+    public static double rake(double x, double y, double z, double r) {
+        try {
+            return Gameplay.rake((int) Math.floor(x), (int) Math.floor(y), (int) Math.floor(z), (int) r);
+        } catch (Throwable t) {
+            FallingLeaves.fail("rake", t);
+            return 0;
+        }
+    }
+
+    /** Sandbox values (FallingLeaves_Sandbox.lua): footsteps, raking, rot speed multiplier, leaf fall multiplier. */
+    @LuaMethod(name = "FallingLeaves_sandbox", global = true)
+    public static String sandbox(boolean footsteps, boolean raking, double rotSpeed, double leafFall) {
+        Gameplay.footsteps = footsteps;
+        Gameplay.raking = raking;
+        Region.rotSpeed = (float) Math.max(0.0, Math.min(10.0, rotSpeed));
+        Region.serverDensity = (float) Math.max(0.0, Math.min(5.0, leafFall));
+        return "sandbox footsteps=" + footsteps + " raking=" + raking + " rot x" + Region.rotSpeed + " fall x" + Region.serverDensity;
+    }
+
+    /** The first player's FootstepMaterial2 value as FMOD gets it (5 = leaves, 0 = none); for tests. */
+    @LuaMethod(name = "FallingLeaves_footstepProbe", global = true)
+    public static double footstepProbe() {
+        try {
+            return Gameplay.probeFootstep();
+        } catch (Throwable t) {
+            FallingLeaves.warn("footstep probe failed: " + t);
+            return -1;
+        }
+    }
+
+    /** Leaves on a tile from which footsteps sound like leaves (default 48). */
+    @LuaMethod(name = "FallingLeaves_footstepLeaves", global = true)
+    public static String footstepLeaves(double n) {
+        Gameplay.footstepLeaves = (int) Math.max(1.0, Math.min(10000.0, n));
+        return "footsteps on leaves from " + Gameplay.footstepLeaves + " leaves per tile";
+    }
+
+    /**
+     * Mod options (FallingLeaves_Options.lua): particle cap (100..3000), lying leaves on the ground, on roofs.
+     * The leaf fall multiplier stays {@link #density}.
+     */
+    @LuaMethod(name = "FallingLeaves_options", global = true)
+    public static String options(double maxLeaves, boolean lying, boolean roofs) {
+        Region.maxMoving = (int) Math.max(100.0, Math.min(3000.0, maxLeaves));
+        LeafRender.lying = lying;
+        LeafRender.roofs = roofs;
+        LeafRender.rebakeAll = true;
+        return "options maxLeaves=" + Region.maxMoving + " lying=" + lying + " roofs=" + roofs;
     }
 
     @LuaMethod(name = "FallingLeaves_clear", global = true)

@@ -1,0 +1,17 @@
+{
+    "UI_FallingLeaves_Options": "Falling Leaves",
+    "UI_FallingLeaves_JavaMissing": "Falling Leaves' Java part did not load (ZombieBuddy missing or its prompt declined). The options below have no effect.",
+    "UI_FallingLeaves_Enable": "Enable Falling Leaves",
+    "UI_FallingLeaves_Enable_Tooltip": "Master switch. Off: no leaves fall or lie on the ground. Applies immediately; the leaves already lying come back when it is on again.",
+    "UI_FallingLeaves_Density": "Leaf fall",
+    "UI_FallingLeaves_Density_Tooltip": "How many leaves fall from the trees, on top of the server's setting (1 = normal).",
+    "UI_FallingLeaves_Quality": "Falling leaves at most",
+    "UI_FallingLeaves_Quality_Tooltip": "How many leaves can be in the air or sliding at once. Fewer is faster on slow computers; the leaves on the ground are not affected.",
+    "UI_FallingLeaves_Quality_Low": "Low (500)",
+    "UI_FallingLeaves_Quality_Medium": "Medium (1500)",
+    "UI_FallingLeaves_Quality_High": "High (3000)",
+    "UI_FallingLeaves_Lying": "Leaves on the ground",
+    "UI_FallingLeaves_Lying_Tooltip": "Draw the fallen leaves lying on the ground. Off: leaves still fall and pile up, but are not drawn once they land.",
+    "UI_FallingLeaves_Roofs": "Leaves on roofs",
+    "UI_FallingLeaves_Roofs_Tooltip": "Draw the leaves lying on flat roofs."
+}

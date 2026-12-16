@@ -13,4 +13,14 @@ public final class Hooks {
     public static void onHighlightRender(int playerIndex) {
         LeafRender.onHighlightRender(playerIndex);
     }
+
+    /** Exit of {@code ParameterFootstepMaterial2.calculateCurrentValue()} (Patch_FootstepMaterial). Never throws. */
+    public static float onFootstepMaterial(Object parameter, float value) {
+        try {
+            return Gameplay.onFootstepMaterial(parameter, value);
+        } catch (Throwable t) {
+            FallingLeaves.fail("footsteps", t);
+            return value;
+        }
+    }
 }

@@ -1,0 +1,11 @@
+{
+    "Sandbox_FallingLeaves": "Falling Leaves",
+    "Sandbox_FallingLeaves_Footsteps": "Шаги по листьям",
+    "Sandbox_FallingLeaves_Footsteps_tooltip": "Игроки и зомби, идущие по толстому слою опавших листьев, шуршат листвой.",
+    "Sandbox_FallingLeaves_Raking": "Сгребание листьев",
+    "Sandbox_FallingLeaves_Raking_tooltip": "С граблями для листьев или обычными граблями в руках: правый клик по земле сгребает листья вокруг в кучу. В сетевой игре кучу видят все игроки.",
+    "Sandbox_FallingLeaves_LeafFall": "Листопад",
+    "Sandbox_FallingLeaves_LeafFall_tooltip": "Сколько листьев роняют деревья осенью (1 — обычно, 0 — нисколько). Игроки могут уменьшить его ещё в своих настройках мода.",
+    "Sandbox_FallingLeaves_RotSpeed": "Скорость гниения листьев",
+    "Sandbox_FallingLeaves_RotSpeed_tooltip": "Как быстро опавшие листья буреют и сгнивают (1 — половина исчезает за три недели, 0 — не гниют никогда)."
+}

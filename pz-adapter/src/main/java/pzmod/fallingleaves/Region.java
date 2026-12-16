@@ -157,6 +157,14 @@ final class Region {
     static volatile int forcedSeason;
     static volatile float forcedProgress;
     static volatile float density = 1f;
+    /** Sandbox LeafFall: the server's multiplier on top of {@link #density} (live fall and warm start). */
+    static volatile float serverDensity = 1f;
+    /** Sandbox RotSpeed: × on rot and browning speed; 0 = leaves never rot. */
+    static volatile float rotSpeed = 1f;
+    /** Mod option: moving leaves at most (the particle pool holds 3000). */
+    static volatile int maxMoving = 3000;
+    private static final float ROT_HALF_LIFE_DAYS = new LeafParams().rotHalfLifeDays;
+    private static final float BROWNING_DAYS = new LeafParams().browningDays;
 
     Region() {
         sim = new LeafSim(grid, new LeafParams(), 3000, 0x51ed);
@@ -187,6 +195,7 @@ final class Region {
         if (dirty && sinceRefresh >= REFRESH_S) refresh();
 
         environment();
+        applyRotSpeed();
         cacheStep(Math.max(dt, 1f / 60f)); // after environment(): warm start and saves need the season
         worker.setBackground(windX, windY);
         WindSnapshot s = worker.exchange.acquire();
@@ -202,6 +211,13 @@ final class Region {
         }
         ageLeaves();
         return true;
+    }
+
+    /** Sandbox RotSpeed into the leaf parameters (aging, catch-up and the warm-start model all read them). */
+    private void applyRotSpeed() {
+        float k = rotSpeed;
+        sim.params.rotHalfLifeDays = k <= 0f ? 10000f : Math.min(10000f, ROT_HALF_LIFE_DAYS / k);
+        sim.params.browningDays = k <= 0f ? 10000f : Math.min(10000f, BROWNING_DAYS / k);
     }
 
     /** Rot and browning by game time (plan §3.7, DECISIONS D30); a jump back in time (another save) restarts the clock. */
@@ -234,6 +250,56 @@ final class Region {
             if (sim.emit(x + (float) (d * Math.cos(a)), y + (float) (d * Math.sin(a)), 8f, 0f, 0f, 0f, 110 + (k * 37) % 60, 0f)) ok++;
         }
         return ok;
+    }
+
+    /**
+     * Leaves lying on world tile {@code (x, y)} on a floor of plane {@code z} (0 ground, 1–2 flat roofs, as
+     * {@link Carpets#levelOf}); −1 when the tile is outside the window. Footsteps (Stage 8) ask this for every
+     * walking character, so a tile without leaves costs one lookup.
+     */
+    int leavesOnTile(int x, int y, int z) {
+        var d = sim.deposit;
+        int i0 = Math.round((x - sim.originX()) / CELL), j0 = Math.round((y - sim.originY()) / CELL);
+        if (!d.inside(i0, j0) || !d.inside(i0 + SUB - 1, j0 + SUB - 1)) return -1;
+        if (d.tileCount(i0 / SUB, j0 / SUB) == 0) return 0;
+        int n = 0;
+        for (int j = j0; j < j0 + SUB; j++)
+            for (int i = i0; i < i0 + SUB; i++) {
+                int c = d.count(i, j);
+                if (c > 0 && Carpets.levelOf(d.base(i, j)) == z) n += c;
+            }
+        return n;
+    }
+
+    /** Pile radius of a rake stroke, subcells (0.375 m). */
+    static final float RAKE_PILE = 3f;
+
+    /**
+     * Rake (Stage 8, plan §3.11): the leaves lying on the {@code (2r+1)²} tiles around world tile {@code (x, y)} on the
+     * floor plane of that tile go into one pile in its middle ({@link pzmod.fallingleaves.core.deposit.DepositGrid#gather}).
+     * Only leaves on plane {@code z}; the tiles outside the window are left alone. Returns how many leaves moved.
+     */
+    long rake(int x, int y, int z, int r) {
+        var d = sim.deposit;
+        int ti = Math.round((x - sim.originX()) / CELL), tj = Math.round((y - sim.originY()) / CELL);
+        if (!d.inside(ti, tj) || !d.inside(ti + SUB - 1, tj + SUB - 1)) return 0;
+        // the pile goes on the floor subcell of plane z nearest the tile's middle (a tree trunk, a post or a
+        // fence may stand in the middle; seen in game 2026-12-16 under a dogwood)
+        int ci = -1, cj = -1, best = Integer.MAX_VALUE;
+        for (int j = tj; j < tj + SUB; j++)
+            for (int i = ti; i < ti + SUB; i++) {
+                if (Carpets.levelOf(d.base(i, j)) != z) continue;
+                int di = 2 * (i - ti) - (SUB - 1), dj = 2 * (j - tj) - (SUB - 1), dd = di * di + dj * dj;
+                if (dd < best) {
+                    best = dd;
+                    ci = i;
+                    cj = j;
+                }
+            }
+        if (ci < 0) return 0;
+        int i0 = Math.round((x - r - sim.originX()) / CELL), j0 = Math.round((y - r - sim.originY()) / CELL);
+        int i1 = i0 + (2 * r + 1) * SUB - 1, j1 = j0 + (2 * r + 1) * SUB - 1;
+        return d.gather(i0, j0, i1, j1, ci, cj, RAKE_PILE, sim.params.stepUp);
     }
 
     /** Removes all leaves (Lua FallingLeaves_clear). */
@@ -616,7 +682,7 @@ final class Region {
                     float share = LeafFall.lying(season, progress, magic, days, half);
                     if (decay > 0f) share -= decay * LeafFall.lying(thenSeason, thenProgress, magic, days, half);
                     int size = treeSize[t];
-                    int count = Math.round(scale * share * warmPerTree * (0.5f + 0.125f * size) * density);
+                    int count = Math.round(scale * share * warmPerTree * (0.5f + 0.125f * size) * density * serverDensity);
                     if (count <= 0) continue;
                     float ph = LeafFall.phase(progress, magic);
                     int lo = season == LeafFall.AUTUMN ? LeafFall.colour(ph - 0.5f, 0f) : 200;
@@ -708,8 +774,10 @@ final class Region {
     private void emit(float dt) {
         int active = 0;
         float total = 0f;
-        if (season == LeafFall.AUTUMN && density > 0f) {
+        float dens = density * serverDensity;
+        if (season == LeafFall.AUTUMN && dens > 0f) {
             float windBoost = 1f + 0.15f * windSpeed;
+            int cap = maxMoving;
             for (int s = 0; s < SLOTS; s++) {
                 int n = treeCount[s];
                 for (int k = 0; k < n; k++) {
@@ -719,12 +787,12 @@ final class Region {
                     if (in <= 0f) continue;
                     active++;
                     int size = treeSize[t];
-                    float rate = BASE_RATE * in * (0.5f + 0.125f * size) * windBoost * density;
+                    float rate = BASE_RATE * in * (0.5f + 0.125f * size) * windBoost * dens;
                     total += rate;
                     treeAcc[t] += rate * dt;
                     while (treeAcc[t] >= 1f) {
                         treeAcc[t] -= 1f;
-                        emitLeaf(treeX[t], treeY[t], size, ph);
+                        if (sim.leaves.count() < cap) emitLeaf(treeX[t], treeY[t], size, ph);
                     }
                 }
             }

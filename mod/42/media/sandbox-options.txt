@@ -1,0 +1,33 @@
+VERSION = 1,
+
+option FallingLeaves.Footsteps {
+    type = boolean,
+    default = true,
+    page = FallingLeaves,
+    translation = FallingLeaves_Footsteps,
+}
+
+option FallingLeaves.Raking {
+    type = boolean,
+    default = true,
+    page = FallingLeaves,
+    translation = FallingLeaves_Raking,
+}
+
+option FallingLeaves.LeafFall {
+    type = double,
+    min = 0.0,
+    max = 5.0,
+    default = 1.0,
+    page = FallingLeaves,
+    translation = FallingLeaves_LeafFall,
+}
+
+option FallingLeaves.RotSpeed {
+    type = double,
+    min = 0.0,
+    max = 10.0,
+    default = 1.0,
+    page = FallingLeaves,
+    translation = FallingLeaves_RotSpeed,
+}
