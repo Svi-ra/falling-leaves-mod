@@ -85,6 +85,7 @@ public final class LeafScenes {
             sim = new LeafSim(scene.grid(), leafParams, CAPACITY, seed);
             sim.setOrigin(0f, 0f);
             sim.setWind(snapshot);
+            sim.setAmbientWind((float) Math.hypot(scene.windX(), scene.windY()));
             random = new SplittableRandom(seed);
         }
 

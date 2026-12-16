@@ -145,6 +145,7 @@ final class Region {
         free[1] = windY;
         sim.setWind(snapshot != null ? snapshot : freeStream);
         sim.setWetness(rain > 0.05f ? 1f : 0f);
+        sim.setAmbientWind(windSpeed);
         if (dt > 0f) {
             emit(dt);
             sim.update(dt);

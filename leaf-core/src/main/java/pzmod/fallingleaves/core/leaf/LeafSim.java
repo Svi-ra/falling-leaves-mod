@@ -3,6 +3,7 @@ package pzmod.fallingleaves.core.leaf;
 import pzmod.fallingleaves.core.collide.ObstacleGrid;
 import pzmod.fallingleaves.core.collide.Sdf;
 import pzmod.fallingleaves.core.deposit.DepositGrid;
+import pzmod.fallingleaves.core.deposit.ShelterMap;
 import pzmod.fallingleaves.core.wind.WindSampler;
 
 /**
@@ -38,6 +39,8 @@ public final class LeafSim {
     public final ObstacleGrid obstacles;
     public final LeafParticles leaves;
     public final DepositGrid deposit;
+    /** Shelter of each subcell (D31): leaves grip harder there and creep towards it. */
+    public final ShelterMap shelter;
     private final Sdf sdf;
     private final float cell;
     private final DepositGrid.Spill spillHandler = this::spill;
@@ -47,6 +50,7 @@ public final class LeafSim {
     private float originX;
     private float originY;
     private WindSampler wind = CALM;
+    private float ambientWind;
     private float wetTarget;
     private float accumulator;
     private float depositClock;
@@ -57,6 +61,8 @@ public final class LeafSim {
     private long exited;
     private long rotted;
     private long released;
+    private long crept;
+    private int creepBudget;
 
     public LeafSim(ObstacleGrid obstacles, LeafParams params, int capacity, int seed) {
         this.obstacles = obstacles;
@@ -66,6 +72,7 @@ public final class LeafSim {
         leaves = new LeafParticles(capacity);
         deposit = new DepositGrid(obstacles.width, obstacles.height, cell, params.leafLayer, seed ^ 0x6a09e667);
         sdf = new Sdf(obstacles.width, obstacles.height);
+        shelter = new ShelterMap(obstacles.width, obstacles.height);
         rng = seed * 0x9E3779B9 | 1;
         obstaclesChanged();
     }
@@ -74,6 +81,7 @@ public final class LeafSim {
     public void obstaclesChanged() {
         sdf.compute(obstacles, 0.01f, true);
         deposit.setBase(obstacles);
+        shelter.compute(deposit, params.shelterRadius, params.stepUp);
     }
 
     /** World metres of the grids' corner. */
@@ -110,6 +118,8 @@ public final class LeafSim {
     public long exited() { return exited; }
     /** Leaves the wind lifted off the deposit so far. */
     public long released() { return released; }
+    /** Lying leaves set sliding by creep below the threshold (D31). */
+    public long crept() { return crept; }
     /** Lying leaves that rotted away ({@link #age}). */
     public long rotted() { return rotted; }
 
@@ -130,6 +140,14 @@ public final class LeafSim {
         wind = sampler == null ? CALM : sampler;
     }
 
+    /**
+     * Free-stream wind speed of the weather, m/s: drives the eddies that sweep lying leaves towards walls and into
+     * corners ({@link LeafParams#eddyRate}), also inside wind shadows where the sampled wind is calm.
+     */
+    public void setAmbientWind(float metresPerSecond) {
+        ambientWind = metresPerSecond > 0f ? metresPerSecond : 0f;
+    }
+
     /** Wetness the leaves move towards (rain 1, dry 0); they soak in {@code wettingTime} and dry in {@code dryingTime}. */
     public void setWetness(float target) {
         wetTarget = target < 0f ? 0f : (target > 1f ? 1f : target);
@@ -142,6 +160,11 @@ public final class LeafSim {
     public float thresholdSpeed(float mu, float wet) {
         LeafParams p = params;
         return p.dryThreshold * (float) Math.sqrt(mu / p.muReference) * (1f + p.wetGrip * wet);
+    }
+
+    /** Factor on the wind threshold of a leaf in subcell {@code (i, j)} from its shelter: 1 in the open. */
+    public float shelterGrip(int i, int j) {
+        return 1f + params.shelterGrip * shelter.at(i, j);
     }
 
     /** Static friction of a leaf lying in subcell {@code (i, j)}: the leaf layer when covered, else the floor. */
@@ -170,7 +193,7 @@ public final class LeafSim {
     public void clear() {
         leaves.clear();
         deposit.clear();
-        emitted = exited = released = rotted = 0;
+        emitted = exited = released = rotted = crept = 0;
         accumulator = depositClock = 0f;
     }
 
@@ -376,8 +399,10 @@ public final class LeafSim {
         float vx = L.vx[i], vy = L.vy[i];
         float wet = L.wet[i];
         float mu = frictionAt(ci, cj);
-        float grip = 1f + p.wetGrip * wet;
-        float resist = p.gravity * mu * grip * grip;
+        float wetGrip = 1f + p.wetGrip * wet;
+        float grip = wetGrip * shelterGrip(ci, cj);
+        float resist = p.gravity * mu * grip * grip; // to start moving: shelter raises the threshold
+        float slideResist = p.gravity * mu * wetGrip * wetGrip * p.kineticRatio; // once moving: plain friction
         float kSlide = p.gravity * p.muReference / (p.dryThreshold * p.dryThreshold);
         float rx = wx - vx, ry = wy - vy;
         float rs = (float) Math.sqrt(rx * rx + ry * ry);
@@ -394,7 +419,7 @@ public final class LeafSim {
                 vy += ay * f;
             }
         } else {
-            float rk = resist * p.kineticRatio / vs;
+            float rk = slideResist / vs;
             float ovx = vx, ovy = vy;
             vx += (ax - rk * vx) * dt;
             vy += (ay - rk * vy) * dt;
@@ -406,7 +431,7 @@ public final class LeafSim {
 
         // strong wind: hop back into the air
         float ws = (float) Math.sqrt(wx * wx + wy * wy);
-        float lift = p.liftFactor * thresholdSpeed(mu, wet);
+        float lift = p.liftFactor * thresholdSpeed(mu, wet) * shelterGrip(ci, cj);
         if (ws > lift && nextFloat() < p.liftRate * (ws / lift - 1f) * dt) {
             L.vx[i] = vx;
             L.vy[i] = vy;
@@ -430,7 +455,7 @@ public final class LeafSim {
             if (ni != ci) {
                 if (ni < 0 || ni >= obstacles.width) return exit(i);
                 float sn = deposit.surface(ni, cj);
-                if (sn > z + p.stepUp) {
+                if (sn > z + p.stepUp || catches(ci, cj, ni, cj)) {
                     vx = 0f;
                     dx = 0f;
                 } else {
@@ -448,7 +473,7 @@ public final class LeafSim {
             if (nj != cj) {
                 if (nj < 0 || nj >= obstacles.height) return exit(i);
                 float sn = deposit.surface(ci, nj);
-                if (sn > z + p.stepUp) {
+                if (sn > z + p.stepUp || catches(ci, cj, ci, nj)) {
                     vy = 0f;
                     dy = 0f;
                 } else {
@@ -476,6 +501,17 @@ public final class LeafSim {
         if (vx * vx + vy * vy < p.restSpeed * p.restSpeed) L.still[i] += dt;
         else L.still[i] = 0f;
         if (L.still[i] >= p.restTime) {
+            // layer growth (D31): on a layer higher than a neighbour, slide down onto it instead of lying here
+            int t = L.hops[i] < p.settleHops ? deposit.settleTarget(ci, cj, p.settleLeaves, p.cliffDrop) : -1;
+            if (t >= 0) {
+                int ti = t % deposit.width, tj = t / deposit.width;
+                float tx = originX + (ti + 0.3f + 0.4f * nextFloat()) * cell - x;
+                float ty = originY + (tj + 0.3f + 0.4f * nextFloat()) * cell - y;
+                kick(i, tx, ty, (float) Math.sqrt(tx * tx + ty * ty), slideResist);
+                L.hops[i]++;
+                L.still[i] = 0f;
+                return true;
+            }
             if (deposit.add(ci, cj, L.kind[i] & 0xff, wet)) {
                 L.remove(i);
                 return false;
@@ -485,10 +521,34 @@ public final class LeafSim {
         return true;
     }
 
+    /**
+     * Layer growth (D31): a sliding leaf catches on the edge of a bank — the leaves of subcell {@code (ni, nj)} stand
+     * more than {@code settleLeaves} leaves above the surface of {@code (i, j)} (floor steps aside) — and stops in
+     * front of it, so a bank grows outwards from its edge a layer at a time.
+     */
+    private boolean catches(int i, int j, int ni, int nj) {
+        DepositGrid d = deposit;
+        float own = d.surface(i, j), floor = Math.max(d.base(ni, nj), d.base(i, j));
+        return d.surface(ni, nj) - Math.max(own, floor) > params.settleLeaves * d.layer;
+    }
+
+    /**
+     * Sets sliding leaf {@code i} moving along {@code (dx, dy)} fast enough to slide {@code dist} metres against the
+     * kinetic friction {@code slideResist} (m/s²) before it stops: a visible slide, not a jump.
+     */
+    private void kick(int i, float dx, float dy, float dist, float slideResist) {
+        float len = (float) Math.sqrt(dx * dx + dy * dy);
+        if (len < 1e-6f) return;
+        float v = (float) Math.sqrt(2f * slideResist * dist) * 1.1f + params.restSpeed;
+        leaves.vx[i] = dx / len * v;
+        leaves.vy[i] = dy / len * v;
+    }
+
     // ------------------------------------------------------------------------------------------------ deposit pass
 
     private void depositPass(float ddt) {
         LeafParams p = params;
+        creepBudget = leaves.free() / 8; // creep never takes the pool from falling leaves
         deposit.relax((float) Math.tan(Math.toRadians(p.reposeDeg)), p.cliffHeight, spillHandler);
         deposit.relaxWetness(wetTarget, ddt / p.wettingTime, ddt / p.dryingTime);
         remobilize(ddt);
@@ -507,14 +567,17 @@ public final class LeafSim {
                     for (int i = i0; i < i1; i++) {
                         int c = d.count(i, j);
                         if (c == 0) continue;
-                        if (leaves.free() == 0) return;
                         float s = d.surface(i, j);
                         float cx = originX + (i + 0.5f) * cell, cy = originY + (j + 0.5f) * cell;
                         wind.sample(cx, cy, s + p.surfaceProbe, w);
                         float ws = (float) Math.sqrt(w[0] * w[0] + w[1] * w[1]);
                         float wet = d.wetness(i, j);
-                        float thr = thresholdSpeed(frictionAt(i, j), wet);
-                        if (ws <= thr) continue;
+                        float thr = thresholdSpeed(frictionAt(i, j), wet) * shelterGrip(i, j);
+                        if (ws <= thr) {
+                            creep(i, j, c, s, ws, thr, ddt);
+                            continue;
+                        }
+                        if (leaves.free() == 0) continue; // creep above still runs with a full pool
                         // the leaf must be able to move downwind: not against a wall or a higher step
                         int di = Math.round(w[0] / ws), dj = Math.round(w[1] / ws);
                         int ni = i + di, nj = j + dj;
@@ -533,6 +596,64 @@ public final class LeafSim {
                         released += n;
                     }
             }
+    }
+
+    /**
+     * Creep below the threshold (D31) of subcell {@code (i, j)} with {@code c} leaves and surface {@code s}: gusts
+     * push lying leaves one subcell downwind ({@code creepRate}, from {@code creepStart} × threshold up) and eddies
+     * pull them towards the nearest wall, fence, curb or car within {@code attractRadius} ({@code eddyRate}, by the
+     * ambient wind; along the obstacle distance field, so not on raised floors such as roofs). The two pushes add as
+     * vectors; leaves are set sliding along the sum, {@code creepDistMin..Max} metres, at most {@code free/8} per pass.
+     */
+    private void creep(int i, int j, int c, float s, float ws, float thr, float ddt) {
+        LeafParams p = params;
+        float px = 0f, py = 0f;
+        float ratio = ws / thr;
+        if (ratio > p.creepStart && ws > 1e-4f) {
+            float f = (ratio - p.creepStart) / (1f - p.creepStart);
+            float r = p.creepRate * f * f / ws;
+            px += w[0] * r;
+            py += w[1] * r;
+        }
+        float amb = ambientWind / p.dryThreshold;
+        float eddy = p.eddyRate * Math.min(1f, amb * amb);
+        float dist = sdf.at(i, j);
+        if (eddy > 0f && dist > 0f && dist < p.attractRadius) {
+            sdf.gradient(i, j, grad); // away from the nearest obstacle: the pull is against it
+            float r = eddy * Math.min(1f, 2f * (1f - dist / p.attractRadius));
+            px -= grad[0] * r;
+            py -= grad[1] * r;
+        }
+        float rate = (float) Math.sqrt(px * px + py * py);
+        if (rate <= 0f || creepBudget <= 0) return;
+        float expected = rate * Math.min(c, p.exposedLeaves) * ddt;
+        int n = Math.min(Math.min((int) (expected + nextFloat()), c), Math.min(p.maxReleasePerCell, creepBudget));
+        if (n <= 0) return;
+        // the leaf must be able to slide that way: not into a wall or up a step
+        float ux = px / rate, uy = py / rate;
+        int di = ux > 0.3827f ? 1 : (ux < -0.3827f ? -1 : 0);
+        int dj = uy > 0.3827f ? 1 : (uy < -0.3827f ? -1 : 0);
+        DepositGrid d = deposit;
+        int ni = i + di, nj = j + dj;
+        if (!d.inside(ni, nj) || !d.hasFloor(ni, nj) || d.surface(ni, nj) > s + p.stepUp) return;
+        // gusts and eddies flick leaves as sliding leaves (visible), each a short way
+        float wet = d.wetness(i, j);
+        float wg = 1f + p.wetGrip * wet;
+        float slideResist = p.gravity * frictionAt(i, j) * wg * wg * p.kineticRatio;
+        int kind = d.colour(i, j);
+        d.remove(i, j, n);
+        float z = d.surface(i, j);
+        float cx = originX + (i + 0.5f) * cell, cy = originY + (j + 0.5f) * cell;
+        for (int k = 0; k < n; k++) {
+            float px0 = cx + (nextFloat() - 0.5f) * 0.9f * cell, py0 = cy + (nextFloat() - 0.5f) * 0.9f * cell;
+            int q = spawn(px0, py0, z, 0f, 0f, 0f, kind, wet, LeafParticles.SLIDING);
+            float a = (nextFloat() - 0.5f) * 0.6f; // ±17° spread
+            float ca = (float) Math.cos(a), sa = (float) Math.sin(a);
+            float run = p.creepDistMin + (p.creepDistMax - p.creepDistMin) * nextFloat();
+            kick(q, ux * ca - uy * sa, ux * sa + uy * ca, run, slideResist);
+        }
+        creepBudget -= n;
+        crept += n;
     }
 
     /** Deposit spill over a roof edge: up to {@code n} leaves fall from the edge of {@code (i, j)} into {@code (ti, tj)}. */
@@ -578,6 +699,7 @@ public final class LeafSim {
         L.still[i] = 0f;
         L.state[i] = state;
         L.kind[i] = (byte) kind;
+        L.hops[i] = 0;
         // own sequence, not the physics RNG: adding the renderer's variant must not change any trajectory
         int v = ++variantSeq * 0x9E3779B9;
         L.variant[i] = (byte) ((v ^ (v >>> 15)) >>> 24);

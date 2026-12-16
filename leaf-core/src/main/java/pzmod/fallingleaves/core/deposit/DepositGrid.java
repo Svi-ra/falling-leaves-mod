@@ -136,6 +136,8 @@ public final class DepositGrid {
     /** Floor height under the leaves, or {@link #NO_FLOOR}. */
     public float base(int i, int j) { return base[i + j * width]; }
     public boolean hasFloor(int i, int j) { return base[i + j * width] != NO_FLOOR; }
+    /** The floor heights, row-major; read-only, for {@link ShelterMap}. */
+    float[] baseArray() { return base; }
     /** Top of the leaf layer: floor + count × layer ({@link #NO_FLOOR} on walls). */
     public float surface(int i, int j) {
         int k = i + j * width;
@@ -163,6 +165,57 @@ public final class DepositGrid {
         tileStamp[t] = ++stamp;
         total++;
         return true;
+    }
+
+    /**
+     * Lays one leaf like {@link #add}, but first lets it settle (layer growth, D31): while some neighbour (8, with a
+     * floor at most {@code maxBaseDrop} lower — not over a roof edge) has a surface more than {@code stepLeaves}
+     * leaves lower (× √2 diagonally), the leaf moves on to the lowest such neighbour (ties at random), at most
+     * {@code maxHops} times. A bank against a wall thus grows outwards a layer at a time instead of piling into one
+     * row of subcells. Returns false where {@link #add} refuses.
+     */
+    public boolean addSettled(int i, int j, int kind, float leafWet, int stepLeaves, int maxHops, float maxBaseDrop) {
+        if (!inside(i, j) || base[i + j * width] == NO_FLOOR) return false;
+        for (int hop = 0; hop < maxHops; hop++) {
+            int t = settleTarget(i, j, stepLeaves, maxBaseDrop);
+            if (t < 0) break;
+            i = t % width;
+            j = t / width;
+        }
+        return add(i, j, kind, leafWet);
+    }
+
+    /**
+     * Where a leaf coming to rest on {@code (i, j)} would slide on to (layer growth, D31): the lowest 8-neighbour with
+     * a floor at most {@code maxBaseDrop} lower whose surface is more than {@code stepLeaves} leaves lower (× √2
+     * diagonally), ties at random, as {@code ni + nj·width}; −1 when the leaf stays.
+     */
+    public int settleTarget(int i, int j, int stepLeaves, float maxBaseDrop) {
+        int k = i + j * width;
+        if (base[k] == NO_FLOOR) return -1;
+        float straight = stepLeaves * layer, diagonal = straight * 1.41421356f;
+        float s = base[k] + count[k] * layer;
+        float best = 0f;
+        int target = -1, ties = 0;
+        for (int dj = -1; dj <= 1; dj++)
+            for (int di = -1; di <= 1; di++) {
+                if ((di | dj) == 0) continue;
+                int ni = i + di, nj = j + dj;
+                if (ni < 0 || nj < 0 || ni >= width || nj >= height) continue;
+                int nk = ni + nj * width;
+                float nb = base[nk];
+                if (nb == NO_FLOOR || base[k] - nb > maxBaseDrop) continue;
+                float drop = s - (nb + count[nk] * layer) - ((di & dj) != 0 ? diagonal : straight);
+                if (drop <= 0f) continue;
+                if (drop > best + 1e-7f) {
+                    best = drop;
+                    target = nk;
+                    ties = 1;
+                } else if (drop >= best - 1e-7f && nextInt(++ties) == 0) {
+                    target = nk;
+                }
+            }
+        return target;
     }
 
     /** Takes up to {@code n} leaves out of subcell {@code (i, j)}; returns how many were taken. */

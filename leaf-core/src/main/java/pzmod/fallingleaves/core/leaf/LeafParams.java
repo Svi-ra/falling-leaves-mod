@@ -94,6 +94,40 @@ public final class LeafParams {
     public int exposedLeaves = 40;
     /** At most this many leaves leave one subcell per deposit pass. */
     public int maxReleasePerCell = 4;
+
+    // --- edges and layers (D31) ---
+    /** How far a wall, fence or curb shelters the ground in front of it ({@code ShelterMap}), metres. */
+    public float shelterRadius = 1.5f;
+    /**
+     * Lying and sliding leaves grip harder in shelter: the wind threshold is × (1 + shelterGrip · shelter), so a pile
+     * at the foot of a wall stays while open ground is swept.
+     */
+    public float shelterGrip = 2f;
+    /**
+     * Layer growth: a sliding leaf catches on a bank edge more than this many leaves (one covering layer) high and
+     * stops in front of it; a leaf coming to rest on such a step slides down off it. Banks grow outwards in layers.
+     */
+    public int settleLeaves = 3;
+    /** At most this many times a leaf slides on down the layers before it lies where it stopped. */
+    public int settleHops = 3;
+    /**
+     * Creep below the lift-off threshold: gusts set lying leaves sliding a short way downwind at this rate (per
+     * exposed leaf and second at the threshold speed), from {@link #creepStart} × threshold up; open ground is swept.
+     */
+    public float creepRate = 0.05f;
+    public float creepStart = 0.3f;
+    /**
+     * Eddies at walls: lying leaves within {@link #attractRadius} of a wall, fence, curb or car slide towards it at
+     * up to this rate per exposed leaf and second (full in the nearer half of the radius), × (ambient wind /
+     * {@link #dryThreshold})², capped at 1 — also inside a wind shadow, where the mean wind leaves them scattered.
+     */
+    public float eddyRate = 0.1f;
+    /** A creeping leaf slides this far (uniform), metres. */
+    public float creepDistMin = 0.15f;
+    public float creepDistMax = 0.5f;
+    /** Reach of the eddy pull towards obstacles, metres. */
+    public float attractRadius = 4f;
+
     /** Time constants for leaves to soak up rain and to dry, seconds. */
     public float wettingTime = 60f;
     public float dryingTime = 7200f;
@@ -144,6 +178,16 @@ public final class LeafParams {
         remobilizeRate = clamp(remobilizeRate, 0f, 20f);
         exposedLeaves = clamp(exposedLeaves, 1, 10000);
         maxReleasePerCell = clamp(maxReleasePerCell, 0, 1000);
+        shelterRadius = clamp(shelterRadius, 0.25f, 4f);
+        shelterGrip = clamp(shelterGrip, 0f, 10f);
+        settleLeaves = clamp(settleLeaves, 1, 1000);
+        settleHops = clamp(settleHops, 0, 32);
+        creepRate = clamp(creepRate, 0f, 10f);
+        creepStart = clamp(creepStart, 0f, 0.99f);
+        eddyRate = clamp(eddyRate, 0f, 50f);
+        attractRadius = clamp(attractRadius, 0.25f, 10f);
+        creepDistMin = clamp(creepDistMin, 0.01f, 3f);
+        creepDistMax = clamp(creepDistMax, creepDistMin, 3f);
         wettingTime = clamp(wettingTime, 1f, 1e6f);
         dryingTime = clamp(dryingTime, 1f, 1e7f);
         rotHalfLifeDays = clamp(rotHalfLifeDays, 0.1f, 10000f);

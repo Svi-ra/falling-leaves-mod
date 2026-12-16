@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 import pzmod.fallingleaves.core.scene.LeafScenes;
 import pzmod.fallingleaves.core.scene.LeafScenes.Scene;
+import pzmod.fallingleaves.core.scene.WindScenes.Region;
 
 /**
  * Stage 3 criterion as regression thresholds (plan §5): leaves collect in the lee of the L-house, a curb catches
@@ -26,13 +27,27 @@ class LeafScenarioTest {
     @Test
     void lHouseCollectsLeavesInItsLee() {
         Scene s = LeafScenes.lHouse();
-        LeafSim sim = run(s);
-        float lee = LeafScenes.density(sim.deposit, s.target());
+        LeafScenes.Run run = new LeafScenes.Run(s, new LeafParams(), 1);
+        run.runUntil(s.totalSeconds());
+        LeafSim sim = run.sim;
+        // the lee corner with the feet of both walls, where its leaves end up (D31)
+        Region corner = new Region("lee corner and wall feet", 32, 24, 39, 34);
+        float lee = LeafScenes.density(sim.deposit, corner);
         float open = LeafScenes.density(sim.deposit, s.compare());
-        float share = LeafScenes.countIn(sim.deposit, s.target()) / (float) sim.deposit.total();
+        float share = LeafScenes.countIn(sim.deposit, corner) / (float) sim.deposit.total();
         assertTrue(lee > 1.0f * emittedDensity(sim), "lee corner " + lee + " /m² vs emitted " + emittedDensity(sim));
         assertTrue(share > 0.05f, "lee corner share of lying leaves " + share);
         assertTrue(open < 0.1f * lee, "open ground in the wind keeps few: " + open + " vs lee " + lee);
+        // D31: two more minutes of wind (leaves slide to the walls in short runs): in the lee, the foot of the wing
+        // gathers far more than the middle of the shadow
+        run.runUntil(150f);
+        float foot = LeafScenes.density(sim.deposit, new Region("wing foot", 33, 33, 39, 34));
+        float middle = LeafScenes.density(sim.deposit, new Region("lee middle", 34, 24, 39, 32));
+        assertTrue(foot > 2.5f * middle, "wing foot " + foot + " vs lee middle " + middle);
+        // and the windward wall a bank, while the ground just in front of it is swept
+        float bank = LeafScenes.density(sim.deposit, new Region("windward foot", 19, 22, 20, 42));
+        float apron = LeafScenes.density(sim.deposit, new Region("windward apron", 16, 22, 19, 42));
+        assertTrue(bank > 10f * Math.max(apron, 0.1f), "windward foot " + bank + " vs apron " + apron);
     }
 
     @Test
@@ -44,6 +59,10 @@ class LeafScenarioTest {
         float share = LeafScenes.countIn(sim.deposit, s.target()) / (float) sim.deposit.total();
         assertTrue(share > 0.6f, "share of lying leaves along the curb " + share);
         assertTrue(strip > 20f * Math.max(street, 0.01f), "curb strip " + strip + " vs street " + street);
+        // D31: the bank grows outwards in layers, not as one row of subcells at the curb
+        long foot = LeafScenes.countIn(sim.deposit, new Region("curb foot", 31.875f, 8, 32, 56));
+        long strip1 = LeafScenes.countIn(sim.deposit, s.target());
+        assertTrue(foot < 0.8f * strip1, "row at the curb holds " + foot + " of " + strip1);
     }
 
     @Test

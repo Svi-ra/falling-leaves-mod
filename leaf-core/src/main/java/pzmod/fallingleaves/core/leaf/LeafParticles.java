@@ -34,6 +34,8 @@ public final class LeafParticles {
     final float[] still;
     final byte[] state;
     final byte[] kind;
+    /** Settling slides taken since the leaf last flew (D31). */
+    final byte[] hops;
     /** Shape variant for the renderer (atlas cell within the colour stage, in-plane rotation); fixed for life. */
     final byte[] variant;
 
@@ -58,6 +60,7 @@ public final class LeafParticles {
         still = new float[capacity];
         state = new byte[capacity];
         kind = new byte[capacity];
+        hops = new byte[capacity];
         variant = new byte[capacity];
     }
 
@@ -106,6 +109,7 @@ public final class LeafParticles {
         still[i] = still[last];
         state[i] = state[last];
         kind[i] = kind[last];
+        hops[i] = hops[last];
         variant[i] = variant[last];
     }
 
