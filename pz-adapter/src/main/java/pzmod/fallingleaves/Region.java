@@ -1,0 +1,479 @@
+package pzmod.fallingleaves;
+
+import java.util.Arrays;
+import zombie.GameTime;
+import zombie.characters.IsoPlayer;
+import zombie.erosion.ErosionMain;
+import zombie.erosion.season.ErosionSeason;
+import zombie.iso.IsoCell;
+import zombie.iso.IsoWorld;
+import zombie.iso.weather.ClimateManager;
+import zombie.pathfind.VehiclePoly;
+import zombie.vehicles.BaseVehicle;
+import pzmod.fallingleaves.core.collide.ObstacleGrid;
+import pzmod.fallingleaves.core.leaf.LeafParams;
+import pzmod.fallingleaves.core.leaf.LeafSim;
+import pzmod.fallingleaves.core.wind.WindSampler;
+import pzmod.fallingleaves.core.wind.WindSnapshot;
+
+/**
+ * The leaves around the first local player (plan §3.3, Stage 4): a 64 × 64 m window of 8 × 8 chunks at ground level,
+ * aligned to chunks and scrolled by whole chunks when the player leaves its middle; the {@link LeafSim} over it, the
+ * obstacle grid built from the world chunk by chunk, emitting trees, the season and the climate wind, and the
+ * {@link WindWorker}. Runs from {@link #frame} once per game frame (Lua {@code OnTickEvenPaused}, DECISIONS D23).
+ * Main thread only.
+ */
+final class Region {
+    static final int CHUNK = 8;
+    static final int CHUNKS = 8;
+    static final int SUB = TileObstacles.SUB;
+    static final float CELL = 1f / SUB;
+    static final int SIZE = CHUNKS * CHUNK * SUB;
+    static final int SLOTS = CHUNKS * CHUNKS;
+    static final int MAX_TREES = CHUNK * CHUNK;
+    /** Wind field: 128 × 128 cells of 0.5 m, centred in the region. */
+    static final int WIND_N = 128;
+    static final float WIND_CELL = 0.5f;
+    /** Leaves shed per second by a size-4 tree at the peak, before wind and density. */
+    static final float BASE_RATE = 1.5f;
+    /** Shortest time between two obstacle refreshes (SDF + wind field), seconds. */
+    static final float REFRESH_S = 0.5f;
+
+    final ObstacleGrid grid = new ObstacleGrid(SIZE, SIZE, CELL);
+    final LeafSim sim;
+    final WindWorker worker;
+    private final TileObstacles tile = new TileObstacles();
+
+    private boolean placed;
+    private int originCX;
+    private int originCY;
+    private IsoCell cell;
+
+    // per chunk slot (sx + sy·CHUNKS): scan state and trees
+    private final boolean[] scanned = new boolean[SLOTS];
+    private final int[] slotHash = new int[SLOTS];
+    private final int[] treeCount = new int[SLOTS];
+    private final float[] treeX = new float[SLOTS * MAX_TREES];
+    private final float[] treeY = new float[SLOTS * MAX_TREES];
+    private final float[] treeMagic = new float[SLOTS * MAX_TREES];
+    private final byte[] treeSize = new byte[SLOTS * MAX_TREES];
+    private final float[] treeAcc = new float[SLOTS * MAX_TREES];
+    // scratch for remapping slots on scroll
+    private final boolean[] tmpScanned = new boolean[SLOTS];
+    private final int[] tmpHash = new int[SLOTS];
+    private final int[] tmpCount = new int[SLOTS];
+    private final float[] tmpX = new float[SLOTS * MAX_TREES];
+    private final float[] tmpY = new float[SLOTS * MAX_TREES];
+    private final float[] tmpMagic = new float[SLOTS * MAX_TREES];
+    private final byte[] tmpSize = new byte[SLOTS * MAX_TREES];
+    private int cursor;
+
+    private boolean dirty;
+    private float sinceRefresh = REFRESH_S;
+    private int rng = 0x2545F491;
+    private final float[] free = new float[2];
+    private WindSnapshot snapshot;
+    private final WindSampler freeStream = (x, y, z, out) -> {
+        out[0] = free[0];
+        out[1] = free[1];
+    };
+
+    // environment of the current frame
+    float windX;
+    float windY;
+    float windSpeed;
+    float windAngle;
+    float rain;
+    int season = -1;
+    float progress;
+    float playerX;
+    float playerY;
+
+    // overlay statistics
+    int treesActive;
+    int slotsScanned;
+    float emitRate;
+    long refreshes;
+    float lastRefreshMs;
+
+    // dev overrides (Lua)
+    static volatile boolean windForced;
+    static volatile float forcedKph;
+    static volatile float forcedAngle;
+    static volatile boolean seasonForced;
+    static volatile int forcedSeason;
+    static volatile float forcedProgress;
+    static volatile float density = 1f;
+
+    Region() {
+        sim = new LeafSim(grid, new LeafParams(), 3000, 0x51ed);
+        worker = new WindWorker(WIND_N, WIND_N, WIND_CELL, grid, 0x7f4a);
+        worker.start();
+    }
+
+    /** One game frame. Returns false when there is no world to simulate. */
+    boolean frame() {
+        IsoWorld world = IsoWorld.instance;
+        IsoPlayer player = IsoPlayer.players[0];
+        if (world == null || world.currentCell == null || player == null) return false;
+        if (world.currentCell != cell) {
+            cell = world.currentCell;
+            placed = false; // new world or reload
+        }
+        worker.heartbeat();
+        playerX = player.getX();
+        playerY = player.getY();
+        follow((int) Math.floor(playerX / CHUNK), (int) Math.floor(playerY / CHUNK));
+
+        float dt = GameTime.isGamePaused() ? 0f : Math.min(0.1f, GameTime.getInstance().getRealworldSecondsSinceLastUpdate());
+        scanChunks();
+        sinceRefresh += Math.max(dt, 1f / 60f);
+        if (dirty && sinceRefresh >= REFRESH_S) refresh();
+
+        environment();
+        worker.setBackground(windX, windY);
+        WindSnapshot s = worker.exchange.acquire();
+        if (s != null) snapshot = s;
+        free[0] = windX;
+        free[1] = windY;
+        sim.setWind(snapshot != null ? snapshot : freeStream);
+        sim.setWetness(rain > 0.05f ? 1f : 0f);
+        if (dt > 0f) {
+            emit(dt);
+            sim.update(dt);
+        }
+        return true;
+    }
+
+    WindSnapshot snapshot() {
+        return snapshot;
+    }
+
+    /** Removes all leaves (Lua FallingLeaves_clear). */
+    void clearLeaves() {
+        sim.clear();
+    }
+
+    // ---------------------------------------------------------------- window
+
+    private void follow(int pcx, int pcy) {
+        int wantX = pcx - CHUNKS / 2, wantY = pcy - CHUNKS / 2;
+        if (!placed) {
+            reset(wantX, wantY);
+            return;
+        }
+        int sx = pcx - originCX, sy = pcy - originCY;
+        if (sx >= 2 && sx <= CHUNKS - 3 && sy >= 2 && sy <= CHUNKS - 3) return;
+        int dcx = wantX - originCX, dcy = wantY - originCY;
+        if (Math.abs(dcx) >= CHUNKS || Math.abs(dcy) >= CHUNKS) {
+            reset(wantX, wantY); // teleport: nothing to keep
+            return;
+        }
+        sim.scroll(dcx * CHUNK * SUB, dcy * CHUNK * SUB);
+        originCX = wantX;
+        originCY = wantY;
+        remapSlots(dcx, dcy);
+        dirty = true;
+        FallingLeaves.debug("region scrolled by " + dcx + "," + dcy + " chunks to " + originCX + "," + originCY);
+    }
+
+    private void reset(int cx, int cy) {
+        originCX = cx;
+        originCY = cy;
+        placed = true;
+        sim.clear();
+        grid.clear();
+        sim.setOrigin(cx * CHUNK, cy * CHUNK);
+        Arrays.fill(scanned, false);
+        Arrays.fill(slotHash, 0);
+        Arrays.fill(treeCount, 0);
+        snapshot = null;
+        dirty = true;
+        FallingLeaves.debug("region placed at chunk " + cx + "," + cy);
+    }
+
+    private void remapSlots(int dcx, int dcy) {
+        System.arraycopy(scanned, 0, tmpScanned, 0, SLOTS);
+        System.arraycopy(slotHash, 0, tmpHash, 0, SLOTS);
+        System.arraycopy(treeCount, 0, tmpCount, 0, SLOTS);
+        System.arraycopy(treeX, 0, tmpX, 0, treeX.length);
+        System.arraycopy(treeY, 0, tmpY, 0, treeY.length);
+        System.arraycopy(treeMagic, 0, tmpMagic, 0, treeMagic.length);
+        System.arraycopy(treeSize, 0, tmpSize, 0, treeSize.length);
+        for (int sy = 0; sy < CHUNKS; sy++)
+            for (int sx = 0; sx < CHUNKS; sx++) {
+                int s = sx + sy * CHUNKS, ox = sx + dcx, oy = sy + dcy;
+                if (ox < 0 || oy < 0 || ox >= CHUNKS || oy >= CHUNKS) {
+                    scanned[s] = false;
+                    slotHash[s] = 0;
+                    treeCount[s] = 0;
+                    continue;
+                }
+                int o = ox + oy * CHUNKS;
+                scanned[s] = tmpScanned[o];
+                slotHash[s] = tmpHash[o];
+                treeCount[s] = tmpCount[o];
+                System.arraycopy(tmpX, o * MAX_TREES, treeX, s * MAX_TREES, MAX_TREES);
+                System.arraycopy(tmpY, o * MAX_TREES, treeY, s * MAX_TREES, MAX_TREES);
+                System.arraycopy(tmpMagic, o * MAX_TREES, treeMagic, s * MAX_TREES, MAX_TREES);
+                System.arraycopy(tmpSize, o * MAX_TREES, treeSize, s * MAX_TREES, MAX_TREES);
+            }
+    }
+
+    // ---------------------------------------------------------------- obstacles
+
+    /** New slots first (up to 4 a frame), then one slot a frame round-robin: the whole window in about a second. */
+    private void scanChunks() {
+        int budget = 4;
+        for (int s = 0; s < SLOTS && budget > 0; s++)
+            if (!scanned[s]) {
+                scanSlot(s);
+                budget--;
+            }
+        if (budget == 4) {
+            scanSlot(cursor);
+            cursor = (cursor + 1) % SLOTS;
+        }
+        int n = 0;
+        for (int s = 0; s < SLOTS; s++) if (scanned[s]) n++;
+        slotsScanned = n;
+    }
+
+    private void scanSlot(int s) {
+        int sx = s % CHUNKS, sy = s / CHUNKS;
+        int wx0 = (originCX + sx) * CHUNK, wy0 = (originCY + sy) * CHUNK;
+        int i0 = sx * CHUNK * SUB, j0 = sy * CHUNK * SUB;
+        int hash = 17, loaded = 0, trees = 0;
+        int base = s * MAX_TREES;
+        for (int y = 0; y < CHUNK; y++)
+            for (int x = 0; x < CHUNK; x++) {
+                var sq = cell.getGridSquare(wx0 + x, wy0 + y, 0);
+                if (sq != null) loaded++;
+                WorldScan.scan(sq, tile);
+                hash = 31 * hash + tile.hash();
+                if (WorldScan.treeSize > 0 && trees < MAX_TREES) {
+                    treeX[base + trees] = wx0 + x + 0.5f;
+                    treeY[base + trees] = wy0 + y + 0.5f;
+                    treeMagic[base + trees] = WorldScan.treeMagic;
+                    treeSize[base + trees] = (byte) WorldScan.treeSize;
+                    trees++;
+                }
+            }
+        hash = 31 * hash + vehicleHash(wx0, wy0);
+        treeCount[s] = trees;
+        if (loaded == 0) {
+            // not streamed in yet: open ground for now, try again soon
+            if (scanned[s] || slotHash[s] != 0) clearSlot(i0, j0);
+            scanned[s] = false;
+            slotHash[s] = 0;
+            return;
+        }
+        boolean changed = !scanned[s] || slotHash[s] != hash;
+        scanned[s] = true;
+        if (!changed) return;
+        slotHash[s] = hash;
+        for (int y = 0; y < CHUNK; y++)
+            for (int x = 0; x < CHUNK; x++) {
+                WorldScan.scan(cell.getGridSquare(wx0 + x, wy0 + y, 0), tile);
+                tile.write(grid, i0 + x * SUB, j0 + y * SUB);
+            }
+        stampVehicles(wx0, wy0, i0, j0);
+        dirty = true;
+    }
+
+    private void clearSlot(int i0, int j0) {
+        for (int j = j0; j < j0 + CHUNK * SUB; j++)
+            for (int i = i0; i < i0 + CHUNK * SUB; i++) grid.set(i, j, 0f, 1f, ObstacleGrid.SURFACE_GROUND);
+        dirty = true;
+    }
+
+    /** Pose of the vehicles overlapping chunk (wx0, wy0), quantised to 0.1 m, so a moved vehicle restamps the chunk. */
+    private int vehicleHash(int wx0, int wy0) {
+        int h = 0;
+        var vehicles = cell.getVehicles();
+        if (vehicles == null) return 0;
+        for (BaseVehicle v : vehicles) {
+            if (moving(v)) continue;
+            VehiclePoly p = v.getPoly();
+            if (p == null || !overlaps(p, wx0, wy0)) continue;
+            h = 31 * h + Math.round(p.x1 * 10f);
+            h = 31 * h + Math.round(p.y1 * 10f);
+            h = 31 * h + Math.round(p.x3 * 10f);
+            h = 31 * h + Math.round(p.y3 * 10f);
+        }
+        return h;
+    }
+
+    private void stampVehicles(int wx0, int wy0, int i0, int j0) {
+        var vehicles = cell.getVehicles();
+        if (vehicles == null) return;
+        for (BaseVehicle v : vehicles) {
+            if (moving(v)) continue;
+            VehiclePoly p = v.getPoly();
+            if (p == null || p.z > 0.5f || !overlaps(p, wx0, wy0)) continue;
+            for (int j = 0; j < CHUNK * SUB; j++)
+                for (int i = 0; i < CHUNK * SUB; i++) {
+                    float x = wx0 + (i + 0.5f) * CELL, y = wy0 + (j + 0.5f) * CELL;
+                    if (insideQuad(p, x, y)) grid.set(i0 + i, j0 + j, 1.4f, 0f, ObstacleGrid.SURFACE_VEHICLE);
+                }
+        }
+    }
+
+    /**
+     * Moving vehicles are left out of the obstacle map: each move would restamp chunks and recompute the SDF
+     * (~15 ms for the region, DECISIONS D25). Their air wake is Stage 9.
+     */
+    private static boolean moving(BaseVehicle v) {
+        return Math.abs(v.getCurrentSpeedKmHour()) > 1f;
+    }
+
+    private static boolean overlaps(VehiclePoly p, int wx0, int wy0) {
+        float minX = Math.min(Math.min(p.x1, p.x2), Math.min(p.x3, p.x4));
+        float maxX = Math.max(Math.max(p.x1, p.x2), Math.max(p.x3, p.x4));
+        float minY = Math.min(Math.min(p.y1, p.y2), Math.min(p.y3, p.y4));
+        float maxY = Math.max(Math.max(p.y1, p.y2), Math.max(p.y3, p.y4));
+        return maxX >= wx0 && minX <= wx0 + CHUNK && maxY >= wy0 && minY <= wy0 + CHUNK;
+    }
+
+    /** Point in the convex quad 1-2-3-4 (either winding). */
+    static boolean insideQuad(VehiclePoly p, float x, float y) {
+        float c1 = cross(p.x1, p.y1, p.x2, p.y2, x, y), c2 = cross(p.x2, p.y2, p.x3, p.y3, x, y);
+        float c3 = cross(p.x3, p.y3, p.x4, p.y4, x, y), c4 = cross(p.x4, p.y4, p.x1, p.y1, x, y);
+        return (c1 >= 0 && c2 >= 0 && c3 >= 0 && c4 >= 0) || (c1 <= 0 && c2 <= 0 && c3 <= 0 && c4 <= 0);
+    }
+
+    private static float cross(float ax, float ay, float bx, float by, float px, float py) {
+        return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+    }
+
+    private void refresh() {
+        long t0 = System.nanoTime();
+        sim.obstaclesChanged();
+        worker.postObstacles(grid, sim.originX(), sim.originY());
+        lastRefreshMs = (System.nanoTime() - t0) / 1e6f;
+        refreshes++;
+        dirty = false;
+        sinceRefresh = 0f;
+    }
+
+    // ---------------------------------------------------------------- environment and emission
+
+    private void environment() {
+        float kph, angle;
+        if (windForced) {
+            kph = forcedKph;
+            angle = forcedAngle;
+        } else {
+            ClimateManager cm = ClimateManager.getInstance();
+            kph = cm.getWindspeedKph();
+            angle = cm.getWindAngleDegrees();
+            rain = cm.getRainIntensity();
+        }
+        if (windForced) rain = ClimateManager.getInstance().getRainIntensity();
+        if (!Float.isFinite(kph) || kph < 0f) kph = 0f;
+        if (!Float.isFinite(rain)) rain = 0f;
+        windSpeed = kph / 3.6f;
+        windAngle = angle;
+        // ClimateManager's angle: the wind blows toward (sin θ, cos θ) in world x/y (FF DECISIONS D32, RECON §9)
+        double th = Math.toRadians(angle);
+        windX = (float) Math.sin(th) * windSpeed;
+        windY = (float) Math.cos(th) * windSpeed;
+
+        if (seasonForced) {
+            season = forcedSeason;
+            progress = forcedProgress;
+        } else {
+            ErosionMain em = ErosionMain.getInstance();
+            ErosionSeason es = em == null ? null : em.getSeasons();
+            if (es == null) {
+                season = -1;
+                progress = 0f;
+            } else {
+                season = es.getSeason();
+                float days = es.getSeasonDays();
+                progress = days > 0f ? es.getSeasonDay() / days : 0f;
+            }
+        }
+    }
+
+    private void emit(float dt) {
+        int active = 0;
+        float total = 0f;
+        if (season == LeafFall.AUTUMN && density > 0f) {
+            float windBoost = 1f + 0.15f * windSpeed;
+            for (int s = 0; s < SLOTS; s++) {
+                int n = treeCount[s];
+                for (int k = 0; k < n; k++) {
+                    int t = s * MAX_TREES + k;
+                    float ph = LeafFall.phase(progress, treeMagic[t]);
+                    float in = LeafFall.intensity(ph);
+                    if (in <= 0f) continue;
+                    active++;
+                    int size = treeSize[t];
+                    float rate = BASE_RATE * in * (0.5f + 0.125f * size) * windBoost * density;
+                    total += rate;
+                    treeAcc[t] += rate * dt;
+                    while (treeAcc[t] >= 1f) {
+                        treeAcc[t] -= 1f;
+                        emitLeaf(treeX[t], treeY[t], size, ph);
+                    }
+                }
+            }
+        }
+        treesActive = active;
+        emitRate = total;
+    }
+
+    private void emitLeaf(float tx, float ty, int size, float phase) {
+        float r = 0.8f + 0.3f * size;
+        float a = nextFloat() * 6.2831855f, d = r * (float) Math.sqrt(nextFloat());
+        float h = 2f + 0.7f * size;
+        float z = h * (0.55f + 0.45f * nextFloat());
+        int kind = LeafFall.colour(phase, nextFloat());
+        sim.emit(tx + d * (float) Math.cos(a), ty + d * (float) Math.sin(a), z, 0f, 0f, 0f, kind, rain > 0.05f ? 1f : 0f);
+    }
+
+    /**
+     * Mean leaves per floor subcell within 0.5 m of a wall, fence or curb, divided by the mean over the other open
+     * ground subcells (on demand, for tests: "leaves gather at walls" > 1). NaN when nothing lies yet.
+     */
+    float edgeRatio() {
+        var d = sim.deposit;
+        long nearSum = 0, farSum = 0;
+        int nearN = 0, farN = 0;
+        for (int j = 0; j < SIZE; j++)
+            for (int i = 0; i < SIZE; i++) {
+                if (!d.hasFloor(i, j) || grid.obstacleHeight(i, j) > 0.2f) continue;
+                boolean near = false;
+                for (int dj = -4; dj <= 4 && !near; dj++)
+                    for (int di = -4; di <= 4; di++) {
+                        int ni = i + di, nj = j + dj;
+                        if (!grid.inside(ni, nj)) continue;
+                        byte sf = grid.surface(ni, nj);
+                        if (grid.obstacleHeight(ni, nj) > 0f && (sf == ObstacleGrid.SURFACE_WALL || sf == ObstacleGrid.SURFACE_FENCE
+                                || sf == ObstacleGrid.SURFACE_CURB || sf == ObstacleGrid.SURFACE_ROOF)) {
+                            near = true;
+                            break;
+                        }
+                    }
+                if (near) { nearSum += d.count(i, j); nearN++; } else { farSum += d.count(i, j); farN++; }
+            }
+        if (nearN == 0 || farN == 0 || nearSum + farSum == 0) return Float.NaN;
+        return (nearSum / (float) nearN) / Math.max(1e-6f, farSum / (float) farN);
+    }
+
+    int treeTotal() {
+        int n = 0;
+        for (int s = 0; s < SLOTS; s++) n += treeCount[s];
+        return n;
+    }
+
+    private float nextFloat() {
+        int x = rng;
+        x ^= x << 13;
+        x ^= x >>> 17;
+        x ^= x << 5;
+        rng = x;
+        return (x >>> 8) / 16777216f;
+    }
+}

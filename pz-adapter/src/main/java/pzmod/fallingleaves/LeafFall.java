@@ -1,0 +1,48 @@
+package pzmod.fallingleaves;
+
+/**
+ * How hard a tree sheds its leaves, from the season and the tree's own timing (plan §3.8). Pure, unit-tested.
+ * <p>
+ * Vanilla turns a deciduous tree's sprite in autumn by its square's {@code magicNum} m ∈ [0, 1)
+ * ({@code ErosionCategory.currentSeason}, RECON §5): with D = season length and d = day of the season, the tree shows
+ * summer leaves while d &lt; (D/2)·m, autumn leaves until d &lt; D/2 + (D/2)·m, and is bare after. Its own phase
+ * {@code s = (d − (D/2)·m) / (D/2)} is therefore 0 when it turns and 1 when it goes bare. Leaves fall from a little before
+ * the turn, most of all just before the tree goes bare, and a thin tail follows the bare sprite:
+ * <pre>
+ *   s &lt; 1:  smoothstep((s − START) / (1 − START))       START = −0.25
+ *   s ≥ 1:  (1 − (s − 1)/TAIL)²                        TAIL  = 0.3
+ * </pre>
+ */
+final class LeafFall {
+    /** ErosionSeason.SEASON_AUTUMN (RECON §5). */
+    static final int AUTUMN = 4;
+    static final float START = -0.25f;
+    static final float TAIL = 0.3f;
+
+    private LeafFall() {}
+
+    /** The tree's autumn phase (0 = turns autumn-coloured, 1 = goes bare) for season progress {@code p = d / D}. */
+    static float phase(float progress, float magic) {
+        return (progress - 0.5f * magic) / 0.5f;
+    }
+
+    /** Shedding intensity 0..1 at phase {@code s}. */
+    static float intensity(float s) {
+        if (s >= 1f) {
+            float t = 1f - (s - 1f) / TAIL;
+            return t <= 0f ? 0f : t * t;
+        }
+        float t = (s - START) / (1f - START);
+        if (t <= 0f) return 0f;
+        return t * t * (3f - 2f * t);
+    }
+
+    /**
+     * Colour stage of a falling leaf 0..255 (green-yellow → yellow → orange/red → brown) for a tree at phase {@code s},
+     * with {@code jitter} ∈ [0, 1) for variety.
+     */
+    static int colour(float s, float jitter) {
+        float c = (s + 0.25f) / 1.5f * 200f + jitter * 55f;
+        return c <= 0f ? 0 : (c >= 255f ? 255 : (int) c);
+    }
+}

@@ -207,3 +207,23 @@ FF = `D:\Floppy-Fabrics` (эталон практик), его факты — с
 события чанков). Два отличия 42.23 от 42.22: удалён старый рендерер вместе с флагом `PerformanceSettings.fboRenderChunk`
 (§1), а `Core.gameSaveWorld` стал приватным полем с геттером `gameSaveWorld()` (§7). Номера строк Fernflower и
 Vineflower (которым сделана 42.22 в pz MCP) не совпадают даже для одинакового кода.
+
+## 12. Факты Этапа 4 (проверено в игре 2026-12-16)
+
+- **Кадр без хуков**: `GameWindow.logic()` раз за кадр (`GameWindow.java:685`) → `LineDrawer.clear()` (`:333`) →
+  `states.update()` → `OnTickEvenPaused` (`IngameState.java:1363`; при пропуске апдейта — `GameWindow.java:365`) →
+  рендер, где `IsoWorld.renderInternal` безусловно вызывает `LineDrawer.render()` (`IsoWorld.java:2978`, без теста
+  глубины). Линии из `OnTickEvenPaused` видны в том же кадре, и на паузе (D23).
+- **Бордюр — вложенный спрайт пола**, а не объект клетки: `IsoObject.getAttachedAnimSprite()` (`IsoObject.java:1802`)
+  пола содержит `street_curbs_01_N` (Мулдро, 10599, 10299). Рёбра по индексу — `Curbs.java` (по спрайтам
+  `Tiles2x.floor.pack`). `street_curbs_01_blend_*` — маски грунта. Покрашенные бордюры `street_trafficlines_curb_*` —
+  разметка, не бордюр.
+- Заборы в определениях тайлов: `HoppableN/W` + `Material` (`MetalBars` 355 тайлов, `Wood` 180, `MetalWire` 150 —
+  рабица) (`newtiledefinitions.tiles.txt`).
+- Асфальт: полы `blends_street_01*` (как `ParameterVehicleRoadMaterial`) и `floors_exterior_street_01*` (в игре).
+- `VehiclePoly` (`zombie.pathfind`) — публичные `x1..y4, z`; `BaseVehicle.getCurrentSpeedKmHour()` (`:4427`).
+- `ErosionData.Square.init`/`magicNum` — публичные поля (`ErosionData.java:18`, `:27`); `magicNum` задаётся
+  в `ErosionMain.initGridSquare` (`ErosionMain.java:243`).
+- §10 п.4: чанки не опрашиваются через `IsoChunkMap` — окно проверяет клетки `IsoCell.getGridSquare(x, y, 0)`
+  (`IsoCell.java:1612`) по чанку за кадр; незагруженный чанк (все клетки `null`) пересканируется, пока не появится.
+  Пропусков при беге и телепорте на 4–5 км не замечено.

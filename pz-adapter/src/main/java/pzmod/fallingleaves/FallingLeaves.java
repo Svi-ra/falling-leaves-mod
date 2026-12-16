@@ -47,6 +47,54 @@ public final class FallingLeaves {
         System.out.println(TAG + "WARN " + msg);
     }
 
+    /** The leaf region around player 1, created on the first frame with a world (it starts the wind thread). */
+    private static Region region;
+
+    /** One game frame (Lua OnTickEvenPaused, DECISIONS D23): simulation, then the debug drawing. Never throws. */
+    static void frame() {
+        if (!active()) return;
+        try {
+            long t0 = System.nanoTime();
+            if (region == null) region = new Region();
+            if (!region.frame()) return;
+            long t1 = System.nanoTime();
+            Overlay.draw(region);
+            long t2 = System.nanoTime();
+            Overlay.noteTimes((t1 - t0) / 1e6f, (t2 - t1) / 1e6f);
+        } catch (Throwable t) {
+            fail("frame", t);
+        }
+    }
+
+    static void clearLeaves() {
+        Region r = region;
+        if (r != null) r.clearLeaves();
+    }
+
+    /** One line of counters for tests (TestBridge) and bug reports. */
+    static String stats() {
+        Region r = region;
+        if (r == null) return "no region";
+        var sim = r.sim;
+        return "moving=" + sim.leaves.count() + " lying=" + sim.deposit.total() + " emitted=" + sim.emitted()
+                + " exited=" + sim.exited() + " trees=" + r.treeTotal() + " shedding=" + r.treesActive
+                + " season=" + r.season + " progress=" + r.progress + " wind=" + r.windSpeed + "@" + r.windAngle
+                + " origin=" + sim.originX() + "," + sim.originY() + " scanned=" + r.slotsScanned
+                + " windSteps=" + r.worker.steps + " windMs=" + r.worker.stepMs + " refreshes=" + r.refreshes
+                + " refreshMs=" + r.lastRefreshMs;
+    }
+
+    static String edgeRatio() {
+        Region r = region;
+        if (r == null) return "no region";
+        try {
+            return "edgeRatio=" + r.edgeRatio();
+        } catch (Throwable t) {
+            fail("edgeRatio", t);
+            return "failed";
+        }
+    }
+
     /** Called from hooks' catch blocks. Logs once and disables the mod; the game falls back to vanilla. */
     static void fail(String where, Throwable t) {
         if (failed) return;

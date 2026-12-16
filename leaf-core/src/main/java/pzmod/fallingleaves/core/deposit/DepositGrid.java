@@ -76,6 +76,47 @@ public final class DepositGrid {
         total = 0;
     }
 
+    /**
+     * Moves the leaves by whole subcells (the window scrolled by {@code (di, dj)}): afterwards subcell {@code (i, j)}
+     * holds what was {@code (i + di, j + dj)}. Returns how many leaves scrolled out of the grid (they are gone).
+     * The floor ({@link #base}) is not moved: call {@link #setBase} with the shifted obstacles afterwards.
+     */
+    public long shift(int di, int dj) {
+        if (di == 0 && dj == 0) return 0;
+        long before = total;
+        int n = width * height;
+        // in place, in an order that never overwrites a subcell still to be read
+        boolean fwdJ = dj >= 0, fwdI = di >= 0;
+        for (int jj = 0; jj < height; jj++) {
+            int j = fwdJ ? jj : height - 1 - jj;
+            int sj = j + dj;
+            for (int ii = 0; ii < width; ii++) {
+                int i = fwdI ? ii : width - 1 - ii;
+                int si = i + di;
+                int k = i + j * width;
+                if (si < 0 || sj < 0 || si >= width || sj >= height) {
+                    count[k] = 0;
+                    wet[k] = 0;
+                    colour[k] = 0;
+                } else {
+                    int s = si + sj * width;
+                    count[k] = count[s];
+                    wet[k] = wet[s];
+                    colour[k] = colour[s];
+                }
+            }
+        }
+        Arrays.fill(tileCount, 0);
+        total = 0;
+        for (int k = 0; k < n; k++) {
+            int c = count[k];
+            if (c == 0) continue;
+            tileCount[tile(k % width, k / width)] += c;
+            total += c;
+        }
+        return before - total;
+    }
+
     public boolean inside(int i, int j) {
         return i >= 0 && j >= 0 && i < width && j < height;
     }

@@ -95,6 +95,53 @@ public final class ObstacleGrid {
         return surface[index(i, j)];
     }
 
+    /** Copies everything from {@code other} (same size); no allocation. */
+    public void copyFrom(ObstacleGrid other) {
+        if (other.width != width || other.height != height || other.cell != cell)
+            throw new IllegalArgumentException("grid size mismatch");
+        System.arraycopy(other.obstacleHeight, 0, obstacleHeight, 0, obstacleHeight.length);
+        System.arraycopy(other.permeability, 0, permeability, 0, permeability.length);
+        System.arraycopy(other.surface, 0, surface, 0, surface.length);
+    }
+
+    /**
+     * Moves the content by whole subcells: afterwards subcell {@code (i, j)} holds what was {@code (i + di, j + dj)}
+     * (the window scrolled by {@code (di, dj)}). Subcells that scrolled in are open ground. No allocation.
+     */
+    public void shift(int di, int dj) {
+        if (di == 0 && dj == 0) return;
+        if (Math.abs(di) >= width || Math.abs(dj) >= height) {
+            clear();
+            return;
+        }
+        int w = width - Math.abs(di);
+        int srcI = Math.max(0, di), dstI = Math.max(0, -di);
+        // rows in an order that never overwrites a row still to be read
+        if (dj >= 0) {
+            for (int j = 0; j < height; j++) shiftRow(j, j + dj, srcI, dstI, w);
+        } else {
+            for (int j = height - 1; j >= 0; j--) shiftRow(j, j + dj, srcI, dstI, w);
+        }
+    }
+
+    private void shiftRow(int j, int srcJ, int srcI, int dstI, int w) {
+        int row = j * width;
+        if (srcJ < 0 || srcJ >= height) {
+            Arrays.fill(obstacleHeight, row, row + width, 0f);
+            Arrays.fill(permeability, row, row + width, 1f);
+            Arrays.fill(surface, row, row + width, SURFACE_GROUND);
+            return;
+        }
+        int src = srcJ * width + srcI, dst = row + dstI;
+        System.arraycopy(obstacleHeight, src, obstacleHeight, dst, w); // arraycopy handles overlap within a row
+        System.arraycopy(permeability, src, permeability, dst, w);
+        System.arraycopy(surface, src, surface, dst, w);
+        int f0 = dstI == 0 ? row + w : row, f1 = dstI == 0 ? row + width : row + dstI;
+        Arrays.fill(obstacleHeight, f0, f1, 0f);
+        Arrays.fill(permeability, f0, f1, 1f);
+        Arrays.fill(surface, f0, f1, SURFACE_GROUND);
+    }
+
     /** Solid for collisions: something impermeable at least {@code minHeight} metres tall. */
     public boolean blocks(int i, int j, float minHeight) {
         int k = index(i, j);

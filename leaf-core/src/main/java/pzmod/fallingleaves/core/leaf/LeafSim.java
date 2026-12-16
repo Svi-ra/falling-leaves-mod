@@ -79,6 +79,25 @@ public final class LeafSim {
         originY = worldY;
     }
 
+    /**
+     * Moves the region by whole subcells (it follows the player): the origin advances by {@code (di, dj)·cell},
+     * obstacles and lying leaves keep their world positions, and what leaves the region — moving leaves and deposit
+     * subcells — counts as {@link #exited}. Subcells that scrolled in are open ground: fill them in {@link #obstacles}
+     * and call {@link #obstaclesChanged} afterwards. No allocation.
+     */
+    public void scroll(int di, int dj) {
+        if (di == 0 && dj == 0) return;
+        originX += di * cell;
+        originY += dj * cell;
+        obstacles.shift(di, dj);
+        exited += deposit.shift(di, dj);
+        LeafParticles L = leaves;
+        for (int i = L.count() - 1; i >= 0; i--) {
+            int ci = cellX(L.x[i]), cj = cellY(L.y[i]);
+            if (!deposit.inside(ci, cj)) exit(i);
+        }
+    }
+
     public float originX() { return originX; }
     public float originY() { return originY; }
     public float time() { return time; }
