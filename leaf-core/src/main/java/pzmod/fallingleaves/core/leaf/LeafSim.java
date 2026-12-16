@@ -22,7 +22,8 @@ import pzmod.fallingleaves.core.wind.WindSampler;
  *     ({@code depositHz}) slides piles to the angle of repose, spills leaves over roof edges as falling leaves and
  *     lifts leaves off where the surface wind beats the threshold (higher for wet leaves).</li>
  * </ol>
- * Leaves are conserved: {@code emitted() == leaves.count() + deposit.total() + exited()}. Deterministic for a seed;
+ * Lying leaves rot and turn brown over game time ({@link #age}). Leaves are conserved:
+ * {@code emitted() == leaves.count() + deposit.total() + exited() + rotted()}. Deterministic for a seed;
  * no allocation in {@link #update} / {@link #step}.
  */
 public final class LeafSim {
@@ -51,8 +52,10 @@ public final class LeafSim {
     private float depositClock;
     private float time;
     private int rng;
+    private int variantSeq;
     private long emitted;
     private long exited;
+    private long rotted;
     private long released;
 
     public LeafSim(ObstacleGrid obstacles, LeafParams params, int capacity, int seed) {
@@ -107,6 +110,20 @@ public final class LeafSim {
     public long exited() { return exited; }
     /** Leaves the wind lifted off the deposit so far. */
     public long released() { return released; }
+    /** Lying leaves that rotted away ({@link #age}). */
+    public long rotted() { return rotted; }
+
+    /**
+     * Ages the lying leaves by {@code gameHours} of game time: each rots away with probability
+     * {@code 1 − 2^(−h / half-life)} (wet ones {@code wetRot} times faster) and its subcell's colour moves towards
+     * brown by {@code 255·h / browningDays}. Exact for any step, so a long sleep is one call. No allocation.
+     */
+    public void age(float gameHours) {
+        if (!(gameHours > 0f)) return;
+        LeafParams p = params;
+        float rate = (float) (Math.log(2) / (p.rotHalfLifeDays * 24.0));
+        rotted += deposit.age(gameHours * rate, p.wetRot, 255f * gameHours / (p.browningDays * 24f));
+    }
 
     /** Wind source; null = calm. */
     public void setWind(WindSampler sampler) {
@@ -153,7 +170,7 @@ public final class LeafSim {
     public void clear() {
         leaves.clear();
         deposit.clear();
-        emitted = exited = released = 0;
+        emitted = exited = released = rotted = 0;
         accumulator = depositClock = 0f;
     }
 
@@ -561,6 +578,9 @@ public final class LeafSim {
         L.still[i] = 0f;
         L.state[i] = state;
         L.kind[i] = (byte) kind;
+        // own sequence, not the physics RNG: adding the renderer's variant must not change any trajectory
+        int v = ++variantSeq * 0x9E3779B9;
+        L.variant[i] = (byte) ((v ^ (v >>> 15)) >>> 24);
         return i;
     }
 

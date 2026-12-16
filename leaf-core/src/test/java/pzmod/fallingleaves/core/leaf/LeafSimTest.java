@@ -134,4 +134,19 @@ class LeafSimTest {
         assertEquals(0L, allocated, "bytes allocated by 120 frames (" + n + " emits)");
         assertTrue(sim.leaves.count() > 1000);
     }
+
+    @Test
+    void rotKeepsTheCountAndEmptiesTheGroundInWeeks() {
+        LeafScenes.Run run = new LeafScenes.Run(LeafScenes.lHouse(), new LeafParams(), 4);
+        LeafSim sim = run.sim;
+        run.runUntil(20);
+        long lying = sim.deposit.total();
+        assertTrue(lying > 100, "leaves landed: " + lying);
+        sim.age(24f * 21f);
+        assertEquals(sim.emitted(), sim.leaves.count() + sim.deposit.total() + sim.exited() + sim.rotted());
+        assertTrue(sim.rotted() > 0);
+        sim.age(24f * 21f * 9f);
+        assertTrue(sim.deposit.total() < lying / 200 + 2, "ten half-lives: almost nothing left, " + sim.deposit.total());
+        assertEquals(sim.emitted(), sim.leaves.count() + sim.deposit.total() + sim.exited() + sim.rotted());
+    }
 }

@@ -44,7 +44,7 @@ final class WorldScan {
         if (sq.getRoom() != null) {
             BuildingDef def = sq.getBuildingDef();
             int levels = def == null ? 1 : Math.max(1, def.getMaxLevel() + 1);
-            t.blockHeight = levels * TileObstacles.LEVEL_M + 0.5f;
+            t.blockHeight = levels * TileObstacles.LEVEL_M + TileObstacles.ROOF_LIFT;
             t.blockSurface = ObstacleGrid.SURFACE_ROOF;
             return;
         }

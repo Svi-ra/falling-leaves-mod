@@ -97,6 +97,11 @@ public final class LeafParams {
     /** Time constants for leaves to soak up rain and to dry, seconds. */
     public float wettingTime = 60f;
     public float dryingTime = 7200f;
+    /** Rot (plan §3.7): half-life of a dry lying leaf in game days; wet leaves rot {@code wetRot} times faster. */
+    public float rotHalfLifeDays = 21f;
+    public float wetRot = 3f;
+    /** Game days for a lying leaf's colour to go from green to brown (the whole atlas range). */
+    public float browningDays = 5f;
 
     public void clamp() {
         dt = clamp(dt, 1f / 240f, 0.1f);
@@ -141,6 +146,9 @@ public final class LeafParams {
         maxReleasePerCell = clamp(maxReleasePerCell, 0, 1000);
         wettingTime = clamp(wettingTime, 1f, 1e6f);
         dryingTime = clamp(dryingTime, 1f, 1e7f);
+        rotHalfLifeDays = clamp(rotHalfLifeDays, 0.1f, 10000f);
+        wetRot = clamp(wetRot, 1f, 100f);
+        browningDays = clamp(browningDays, 0.1f, 10000f);
     }
 
     private static float clamp(float v, float lo, float hi) {

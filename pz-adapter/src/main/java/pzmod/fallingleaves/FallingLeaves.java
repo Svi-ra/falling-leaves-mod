@@ -66,6 +66,11 @@ public final class FallingLeaves {
         }
     }
 
+    /** The leaf region, or null before the first frame with a world. Main thread. */
+    static Region region() {
+        return region;
+    }
+
     static void clearLeaves() {
         Region r = region;
         if (r != null) r.clearLeaves();
@@ -77,11 +82,11 @@ public final class FallingLeaves {
         if (r == null) return "no region";
         var sim = r.sim;
         return "moving=" + sim.leaves.count() + " lying=" + sim.deposit.total() + " emitted=" + sim.emitted()
-                + " exited=" + sim.exited() + " trees=" + r.treeTotal() + " shedding=" + r.treesActive
+                + " exited=" + sim.exited() + " rotted=" + sim.rotted() + " trees=" + r.treeTotal() + " shedding=" + r.treesActive
                 + " season=" + r.season + " progress=" + r.progress + " wind=" + r.windSpeed + "@" + r.windAngle
                 + " origin=" + sim.originX() + "," + sim.originY() + " scanned=" + r.slotsScanned
                 + " windSteps=" + r.worker.steps + " windMs=" + r.worker.stepMs + " refreshes=" + r.refreshes
-                + " refreshMs=" + r.lastRefreshMs;
+                + " refreshMs=" + r.lastRefreshMs + " " + LeafRender.stats();
     }
 
     static String edgeRatio() {

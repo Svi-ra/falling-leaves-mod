@@ -12,7 +12,8 @@ import pzmod.fallingleaves.core.collide.ObstacleGrid;
  *
  * <p>The floor under the leaves ({@link #base}) comes from the obstacles: open ground 0, the top of curbs, roofs and
  * vehicles; walls and fences carry no leaves ({@link #NO_FLOOR}). Work is limited to tiles that hold leaves.
- * No allocation after construction.
+ * Every change of a tile's leaves or floor gives it a new {@link #tileStamp}, so a renderer that baked the tile can
+ * tell cheaply whether to look again. No allocation after construction.
  */
 public final class DepositGrid {
     /** Subcells per tile side. */
@@ -34,6 +35,8 @@ public final class DepositGrid {
     private final byte[] colour;
     private final float[] base;
     private final int[] tileCount;
+    private final int[] tileStamp;
+    private int stamp;
     private long total;
     private int rng;
 
@@ -52,6 +55,7 @@ public final class DepositGrid {
         colour = new byte[n];
         base = new float[n];
         tileCount = new int[tilesX * tilesY];
+        tileStamp = new int[tilesX * tilesY];
         rng = seed * 0x2545F491 | 1;
     }
 
@@ -65,6 +69,7 @@ public final class DepositGrid {
                 byte s = grid.surface(i, j);
                 base[i + j * width] = h > 0f && (s == ObstacleGrid.SURFACE_WALL || s == ObstacleGrid.SURFACE_FENCE) ? NO_FLOOR : h;
             }
+        touchAll();
     }
 
     /** Removes every leaf. */
@@ -74,6 +79,7 @@ public final class DepositGrid {
         Arrays.fill(colour, (byte) 0);
         Arrays.fill(tileCount, 0);
         total = 0;
+        touchAll();
     }
 
     /**
@@ -114,6 +120,7 @@ public final class DepositGrid {
             tileCount[tile(k % width, k / width)] += c;
             total += c;
         }
+        touchAll();
         return before - total;
     }
 
@@ -136,6 +143,8 @@ public final class DepositGrid {
     }
     /** Leaves in tile {@code (tx, ty)}. */
     public int tileCount(int tx, int ty) { return tileCount[tx + ty * tilesX]; }
+    /** Changes whenever the leaves (count, colour) or the floor of tile {@code (tx, ty)} change; never 0 after one. */
+    public int tileStamp(int tx, int ty) { return tileStamp[tx + ty * tilesX]; }
     public long total() { return total; }
 
     /**
@@ -149,7 +158,9 @@ public final class DepositGrid {
         wet[k] = (byte) Math.round(((wet[k] & 0xff) * c + clamp01(leafWet) * 255f) / (c + 1));
         if (nextInt(c + 1) == 0) colour[k] = (byte) kind; // reservoir sampling: a uniform pick of the contents
         count[k] = (char) (c + 1);
-        tileCount[tile(i, j)]++;
+        int t = tile(i, j);
+        tileCount[t]++;
+        tileStamp[t] = ++stamp;
         total++;
         return true;
     }
@@ -161,7 +172,9 @@ public final class DepositGrid {
         if (m <= 0) return 0;
         count[k] = (char) (count[k] - m);
         if (count[k] == 0) wet[k] = 0;
-        tileCount[tile(i, j)] -= m;
+        int t = tile(i, j);
+        tileCount[t] -= m;
+        tileStamp[t] = ++stamp;
         total -= m;
         return m;
     }
@@ -246,6 +259,64 @@ public final class DepositGrid {
             }
     }
 
+    /**
+     * Rot and browning: in every subcell with leaves each leaf is removed with probability {@code 1 − e^(−λ)},
+     * {@code λ = rate·(1 + (wetFactor − 1)·wetness)}, and the colour moves {@code browning} (0..255 units, stochastic
+     * rounding) towards 255 (brown). Returns the leaves removed. Changed tiles get new stamps. No allocation.
+     */
+    public long age(float rate, float wetFactor, float browning) {
+        long removed = 0;
+        for (int ty = 0; ty < tilesY; ty++)
+            for (int tx = 0; tx < tilesX; tx++) {
+                int t = tx + ty * tilesX;
+                if (tileCount[t] == 0) continue;
+                int i0 = tx * TILE, j0 = ty * TILE;
+                int i1 = Math.min(i0 + TILE, width), j1 = Math.min(j0 + TILE, height);
+                boolean changed = false;
+                for (int j = j0; j < j1; j++)
+                    for (int i = i0; i < i1; i++) {
+                        int k = i + j * width;
+                        int c = count[k];
+                        if (c == 0) continue;
+                        float w = (wet[k] & 0xff) / 255f;
+                        double pr = 1.0 - Math.exp(-rate * (1f + (wetFactor - 1f) * w));
+                        int gone = binomial(c, pr);
+                        int col = colour[k] & 0xff;
+                        int ncol = Math.min(255, col + (int) Math.floor(browning + nextFloat()));
+                        if (ncol != col) {
+                            colour[k] = (byte) ncol;
+                            changed = true;
+                        }
+                        if (gone > 0) {
+                            count[k] = (char) (c - gone);
+                            if (count[k] == 0) wet[k] = 0;
+                            tileCount[t] -= gone;
+                            total -= gone;
+                            removed += gone;
+                            changed = true;
+                        }
+                    }
+                if (changed) tileStamp[t] = ++stamp;
+            }
+        return removed;
+    }
+
+    /** Binomial(n, p) draw: exact by trials for small n, normal approximation above. */
+    private int binomial(int n, double p) {
+        if (p <= 0.0) return 0;
+        if (p >= 1.0) return n;
+        if (n <= 24) {
+            int k = 0;
+            for (int t = 0; t < n; t++) if (nextFloat() < p) k++;
+            return k;
+        }
+        double mean = n * p, sd = Math.sqrt(mean * (1.0 - p));
+        // Irwin–Hall: sum of 12 uniforms − 6 ≈ N(0, 1)
+        double z = -6.0;
+        for (int t = 0; t < 12; t++) z += nextFloat();
+        return (int) Math.max(0, Math.min(n, Math.round(mean + sd * z)));
+    }
+
     private void move(int k, int i, int j, int bk, int bi, int bj, int n) {
         int cb = count[bk];
         n = Math.min(n, MAX_COUNT - cb);
@@ -255,8 +326,15 @@ public final class DepositGrid {
         count[bk] = (char) (cb + n);
         count[k] = (char) (count[k] - n);
         if (count[k] == 0) wet[k] = 0;
-        tileCount[tile(i, j)] -= n;
-        tileCount[tile(bi, bj)] += n;
+        int t = tile(i, j), bt = tile(bi, bj);
+        tileCount[t] -= n;
+        tileCount[bt] += n;
+        tileStamp[t] = ++stamp;
+        tileStamp[bt] = ++stamp;
+    }
+
+    private void touchAll() {
+        Arrays.fill(tileStamp, ++stamp);
     }
 
     private int tile(int i, int j) {

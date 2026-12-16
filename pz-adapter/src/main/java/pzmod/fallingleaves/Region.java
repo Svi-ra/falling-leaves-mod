@@ -45,6 +45,12 @@ final class Region {
     private final TileObstacles tile = new TileObstacles();
 
     private boolean placed;
+    /** Game hours at the last rot step (NaN: not yet seen in this world). */
+    private double agedAt = Double.NaN;
+    /** Rot is applied in steps of this many game hours (and at once after a sleep). */
+    static final double AGE_STEP_H = 0.25;
+    /** Lua FallingLeaves_ageLeaves: game hours to add to the next rot step. */
+    static volatile float extraAgeHours;
     private int originCX;
     private int originCY;
     private IsoCell cell;
@@ -119,6 +125,7 @@ final class Region {
         if (world.currentCell != cell) {
             cell = world.currentCell;
             placed = false; // new world or reload
+            agedAt = Double.NaN;
         }
         worker.heartbeat();
         playerX = player.getX();
@@ -142,11 +149,40 @@ final class Region {
             emit(dt);
             sim.update(dt);
         }
+        ageLeaves();
         return true;
+    }
+
+    /** Rot and browning by game time (plan §3.7, DECISIONS D30); a jump back in time (another save) restarts the clock. */
+    private void ageLeaves() {
+        double h = GameTime.getInstance().getWorldAgeHours();
+        float extra = extraAgeHours;
+        if (extra > 0f) {
+            extraAgeHours = 0f;
+            sim.age(extra);
+        }
+        if (Double.isNaN(agedAt) || h < agedAt) {
+            agedAt = h;
+            return;
+        }
+        double d = h - agedAt;
+        if (d < AGE_STEP_H) return;
+        agedAt = h;
+        sim.age((float) Math.min(d, 24.0 * 365));
     }
 
     WindSnapshot snapshot() {
         return snapshot;
+    }
+
+    /** Lua FallingLeaves_dropLeaves: {@code n} leaves released 8 m above (x, y), spread over a 1.5 m disc. */
+    int dropLeaves(float x, float y, int n) {
+        int ok = 0;
+        for (int k = 0; k < n; k++) {
+            double a = k * 2.399963, d = 1.5 * Math.sqrt((k + 0.5) / n);
+            if (sim.emit(x + (float) (d * Math.cos(a)), y + (float) (d * Math.sin(a)), 8f, 0f, 0f, 0f, 110 + (k * 37) % 60, 0f)) ok++;
+        }
+        return ok;
     }
 
     /** Removes all leaves (Lua FallingLeaves_clear). */

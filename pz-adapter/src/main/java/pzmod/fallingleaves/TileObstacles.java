@@ -21,6 +21,8 @@ final class TileObstacles {
     /** Height of one PZ level, metres (√6, RECON §9 / FF Projection). */
     static final float LEVEL_M = 2.4494898f;
     static final float CURB_HEIGHT = 0.15f;
+    /** A building is a block this much taller than its levels (pitched roofs in the wind); flat roofs are drawn lower. */
+    static final float ROOF_LIFT = 0.5f;
     static final float TRUNK_HEIGHT = 2.0f;
     static final float TRUNK_PERM = 0.5f;
 

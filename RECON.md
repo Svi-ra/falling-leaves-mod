@@ -227,3 +227,29 @@ Vineflower (которым сделана 42.22 в pz MCP) не совпадаю
 - §10 п.4: чанки не опрашиваются через `IsoChunkMap` — окно проверяет клетки `IsoCell.getGridSquare(x, y, 0)`
   (`IsoCell.java:1612`) по чанку за кадр; незагруженный чанк (все клетки `null`) пересканируется, пока не появится.
   Пропусков при беге и телепорте на 4–5 км не замечено.
+
+## 13. Факты Этапа 6 (по коду 42.23)
+
+- **Порядок вершинного света клетки**: `getVertLight(0)` = угол (x, y), `1` = (x+1, y), `2` = (x+1, y+1), `3` = (x, y+1);
+  4–7 — те же углы уровнем выше. Доказательство: северная стена берёт 0 и 1, западная — 0 и 3
+  (`IsoGridSquare.DoCutawayShader`, ветки `dir == N` `:1305` → `:1372`, `dir == W` `:1435` → `:1504`).
+- **Своё FBO посреди прохода мира**: `TextureFBO.startDrawing` кладёт текущий `lastID` в стек и биндит своё,
+  `endDrawing` возвращает предыдущее (`TextureFBO.java:367`, `:340`); вьюпорт — `glPushAttrib(GL_VIEWPORT_BIT)`
+  (`DeadBodyAtlas.toBodyAtlas`, `:466`). Цвет очистки игра держит `(0, 0, 0, 1)` — вернуть после своей очистки.
+- `VBORenderer` не трогает смешивание (только текстуру, фильтры, тест глубины, шейдер — `startRun(Run)`,
+  `VBORenderer.java:633`); цвет на вершину — `reserve(4)` + `addElement(x, y, z, u, v, r, g, b, a)` (`:260`, `:489`).
+- Шейдер `vboRenderer_PositionColorUV.frag` отбрасывает тексели с альфой < 0.01: пустые места ковра глубину не пишут.
+
+### Снег, время, крыши (Этап 6, D30)
+
+- `FBORenderSnow.gridSquareIsSnow(x, y, z)` (`FBORenderSnow.java:218`) сразу `false` при `snowTarget ≤ 0`; иначе
+  только для клетки с `solidfloor`, без воды, `exterior` и вне комнаты (`:228-233`), по сетке шума чанка
+  (`snowGridCur.check`) — снег пятнами. Метод меняет поле `snowGridCur`, но `RenderSnow` перед использованием сам
+  вызывает `updateSnow` (`:252-253`), так что вызов из нашего прохода рендер снега не сбивает.
+- Снег на земле вообще: `SandboxOptions.enableSnowOnGround` и `IsoCell.getSnowTarget() > 0` (`FBORenderCell.java:310`).
+  Из Lua `SandboxOptions.instance` не виден (`attempted index: getValue of non-table`), только из Java.
+- Тестовый снег: `Core.setForceSnow(true)` → `snowFracNow = 0.7`, `snowTarget = 70` (`ClimateManager.java:1137-1140`);
+  после `false` доля снега берётся из `snowStrength` (`:1143-1146`) — сейв не меняется.
+- Игровое время: `GameTime.getWorldAgeHours()` (`GameTime.java:899`), растёт и во сне.
+- В отладочном запуске ошибка Lua из команды TestBridge останавливает игру в отладчике («Break On Error»), команды
+  не принимаются до нажатия ▶.

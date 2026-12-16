@@ -103,4 +103,52 @@ class DepositGridTest {
         float w = d.wetness(3, 3);
         assertTrue(w < 0.95f && w > 0.8f, "dries slowly (stochastic rounding keeps the slow rate): " + w);
     }
+
+    @Test
+    void stampsMarkExactlyTheTilesThatChanged() {
+        ObstacleGrid g = new ObstacleGrid(32, 32, CELL);
+        DepositGrid d = new DepositGrid(32, 32, CELL, LAYER, 3);
+        d.setBase(g);
+        int a = d.tileStamp(0, 0), b = d.tileStamp(1, 0);
+        assertTrue(d.add(3, 3, 5, 0f));
+        assertTrue(d.tileStamp(0, 0) != a, "add stamps its tile");
+        assertEquals(b, d.tileStamp(1, 0), "a neighbour tile keeps its stamp");
+        int a2 = d.tileStamp(0, 0);
+        d.relax(SLOPE, 0.4f, NO_SPILL);
+        assertEquals(a2, d.tileStamp(0, 0), "one leaf does not slide: nothing changed");
+        assertEquals(1, d.remove(3, 3, 1));
+        assertTrue(d.tileStamp(0, 0) != a2, "remove stamps its tile");
+        int c = d.tileStamp(2, 2);
+        d.shift(8, 0);
+        assertTrue(d.tileStamp(2, 2) != c, "a scroll moves every tile's contents");
+    }
+
+    @Test
+    void leavesRotByHalfLifeFasterWhenWetAndTurnBrown() {
+        ObstacleGrid g = new ObstacleGrid(64, 64, CELL);
+        DepositGrid dry = new DepositGrid(64, 64, CELL, LAYER, 5), wet = new DepositGrid(64, 64, CELL, LAYER, 6);
+        dry.setBase(g);
+        wet.setBase(g);
+        for (int j = 0; j < 40; j++)
+            for (int i = 0; i < 40; i++)
+                for (int k = 0; k < 10; k++) {
+                    dry.add(i, j, 0, 0f);
+                    wet.add(i, j, 0, 1f);
+                }
+        long n = dry.total();
+        float ln2 = (float) Math.log(2);
+        // one half-life in four steps: exact composition
+        long removed = 0;
+        for (int s = 0; s < 4; s++) removed += dry.age(ln2 / 4, 3f, 255f / 8);
+        assertEquals(n - dry.total(), removed);
+        assertEquals(0.5, dry.total() / (double) n, 0.02, "half left after one half-life");
+        wet.age(ln2, 3f, 0f);
+        assertEquals(0.125, wet.total() / (double) n, 0.02, "wet: three half-lives");
+        assertEquals(128, dry.colour(5, 5), 12, "half way to brown");
+        dry.age(0f, 3f, 300f);
+        assertEquals(255, dry.colour(5, 5), "brown at most");
+        int st = dry.tileStamp(0, 0);
+        dry.age(0f, 3f, 0f);
+        assertEquals(st, dry.tileStamp(0, 0), "nothing changed: same stamp");
+    }
 }

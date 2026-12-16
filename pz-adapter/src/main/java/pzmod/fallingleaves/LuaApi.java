@@ -10,8 +10,13 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_verbose(bool)            -> diagnostic lines in console.txt (off by default: clean console)
  *   FallingLeaves_setEnabled(bool)         -> turn the mod off/on for this session
  *   FallingLeaves_frame()                  -> one simulation frame (FallingLeaves_Frame.lua, OnTickEvenPaused)
- *   FallingLeaves_overlay(bool)            -> all debug views on / back to leaves only
- *   FallingLeaves_overlayMode(n)           -> bitmask: 1 text, 2 wind arrows, 4 obstacles, 8 leaves (default 8)
+ *   FallingLeaves_overlay(bool)            -> all debug views on / off
+ *   FallingLeaves_overlayMode(n)           -> bitmask: 1 text, 2 wind arrows, 4 obstacles, 8 leaf points (default 0)
+ *   FallingLeaves_render(bool)             -> draw the leaves (default on)
+ *   FallingLeaves_lyingLeaves(bool)        -> draw the lying leaves (default on)
+ *   FallingLeaves_carpets(bool)            -> bake lying leaves into the carpet atlas (default on; off = one quad each)
+ *   FallingLeaves_leafSize(m)              -> atlas cell side in metres (default 0.25)
+ *   FallingLeaves_depthBias(x)             -> depth pulled towards the camera (default 0.00015)
  *   FallingLeaves_overlayText()            -> the overlay's text lines ("" when the text view is off)
  *   FallingLeaves_stats()                  -> one line of counters (for tests)
  *   FallingLeaves_edgeRatio()              -> lying leaves near walls/fences/curbs vs open ground
@@ -21,6 +26,8 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_forceWindOff()
  *   FallingLeaves_density(x)               -> leaf fall multiplier (0..20)
  *   FallingLeaves_clear()                  -> remove every leaf
+ *   FallingLeaves_dropLeaves(x, y, n)      -> release n leaves 8 m above (x, y) (tests: roofs)
+ *   FallingLeaves_ageLeaves(hours)         -> age the lying leaves by game hours now (tests: rot, browning)
  * </pre>
  * Lua needs the parentheses: {@code FallingLeaves_status} alone is a syntax error in the console.
  */
@@ -55,8 +62,40 @@ public final class LuaApi {
 
     @LuaMethod(name = "FallingLeaves_overlay", global = true)
     public static String overlay(boolean on) {
-        Overlay.mode = on ? Overlay.TEXT | Overlay.WIND | Overlay.OBSTACLES | Overlay.POINTS : Overlay.POINTS;
+        Overlay.mode = on ? Overlay.TEXT | Overlay.WIND | Overlay.OBSTACLES | Overlay.POINTS : 0;
         return "overlay mode " + Overlay.mode;
+    }
+
+    @LuaMethod(name = "FallingLeaves_render", global = true)
+    public static String render(boolean on) {
+        LeafRender.enabled = on;
+        return "render " + (on ? "on" : "off");
+    }
+
+    @LuaMethod(name = "FallingLeaves_lyingLeaves", global = true)
+    public static String lyingLeaves(boolean on) {
+        LeafRender.lying = on;
+        return "lying leaves " + (on ? "on" : "off");
+    }
+
+    @LuaMethod(name = "FallingLeaves_carpets", global = true)
+    public static String carpets(boolean on) {
+        LeafRender.carpetsOn = on;
+        LeafRender.rebakeAll = true;
+        return "carpets " + (on ? "on" : "off");
+    }
+
+    @LuaMethod(name = "FallingLeaves_leafSize", global = true)
+    public static String leafSize(double m) {
+        LeafRender.leafSize = (float) Math.max(0.02, Math.min(1.0, m));
+        LeafRender.rebakeAll = true;
+        return "leaf size " + LeafRender.leafSize + " m";
+    }
+
+    @LuaMethod(name = "FallingLeaves_depthBias", global = true)
+    public static String depthBias(double x) {
+        LeafRender.depthBias = (float) Math.max(-0.01, Math.min(0.01, x));
+        return "depth bias " + LeafRender.depthBias;
     }
 
     @LuaMethod(name = "FallingLeaves_overlayMode", global = true)
@@ -113,6 +152,20 @@ public final class LuaApi {
     public static String density(double x) {
         Region.density = (float) Math.max(0.0, Math.min(20.0, x));
         return "density x" + Region.density;
+    }
+
+    @LuaMethod(name = "FallingLeaves_dropLeaves", global = true)
+    public static String dropLeaves(double x, double y, double n) {
+        Region r = FallingLeaves.region();
+        if (r == null) return "no region";
+        int k = r.dropLeaves((float) x, (float) y, (int) Math.max(0, Math.min(5000, n)));
+        return "dropped " + k;
+    }
+
+    @LuaMethod(name = "FallingLeaves_ageLeaves", global = true)
+    public static String ageLeaves(double hours) {
+        Region.extraAgeHours += (float) Math.max(0.0, Math.min(24.0 * 365, hours));
+        return "aging by " + Region.extraAgeHours + " h";
     }
 
     @LuaMethod(name = "FallingLeaves_clear", global = true)

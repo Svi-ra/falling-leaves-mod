@@ -7,13 +7,13 @@ package pzmod.fallingleaves.verify;
  * (loading triggers the transformation); the task fails on agent errors. A private config_dir keeps the user's real
  * ZombieBuddy approvals untouched.
  * <p>
- * Stage 1 has no patches yet; targets are added with each hook (D10, D11, D14).
+ * Targets are added with each hook: D10 (Stage 5); D11, D14 later.
  */
 public final class PatchProbe {
     private PatchProbe() {}
 
     public static void main(String[] args) throws Exception {
-        String[] targets = {};
+        String[] targets = {"zombie.iso.fboRenderChunk.FBORenderObjectHighlight"};
         ClassLoader cl = ClassLoader.getSystemClassLoader();
         for (String t : targets) {
             Class<?> c = Class.forName(t, false, cl);

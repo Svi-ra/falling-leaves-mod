@@ -11,11 +11,11 @@ import pzmod.fallingleaves.core.wind.WindSnapshot;
 /**
  * Stage 4 drawing, all through vanilla's debug {@link LineDrawer} (DECISIONS D23): lines queued in the game update are
  * drawn by {@code IsoWorld.renderInternal} in the same frame ({@code IsoWorld.java:2978}, unconditional) and cleared
- * by {@code GameWindow.logic} before the next update ({@code GameWindow.java:333}). No depth test: a debug view, the
- * real leaf rendering is Stage 5. Main thread only.
+ * by {@code GameWindow.logic} before the next update ({@code GameWindow.java:333}). No depth test: a debug view; the
+ * leaves themselves are drawn by {@link LeafRender}. Main thread only.
  * <ul>
  * <li>{@link #POINTS}: moving leaves as small crosses coloured by their autumn colour, lying leaves as diamonds per
- *     0.5 m sized by the count — on by default (the only view of the leaves in Stage 4).</li>
+ *     0.5 m sized by the count — off by default since Stage 5 draws the leaves themselves ({@link LeafRender}).</li>
  * <li>{@link #WIND}: arrows of the wind 0.5 m above the ground every 2 m (blue slower than the background, red faster).</li>
  * <li>{@link #OBSTACLES}: walls red, fences orange, curbs yellow, vehicles cyan, trunks/hedges green, buildings blue.</li>
  * <li>{@link #TEXT}: counters and CPU, drawn by Lua ({@code FallingLeaves_overlayText}).</li>
@@ -25,8 +25,8 @@ final class Overlay {
     static final int TEXT = 1, WIND = 2, OBSTACLES = 4, POINTS = 8;
     static final float LEVEL_M = TileObstacles.LEVEL_M;
 
-    /** Bitmask of the views; POINTS on by default. */
-    static volatile int mode = POINTS;
+    /** Bitmask of the views; all off by default (Stage 5 draws the leaves). */
+    static volatile int mode = 0;
     static final float POINT_RADIUS = 32f;
     static final float DEPOSIT_RADIUS = 22f;
     static final float WIND_RADIUS = 20f;
@@ -218,6 +218,7 @@ final class Overlay {
                 r.windSpeed, r.windSpeed * 3.6f, r.windAngle, Region.windForced ? " (forced)" : "", r.rain)
                 + "\n" + String.format(Locale.ROOT, "CPU sim avg %.3f  max %.3f ms   draw avg %.3f ms   wind step %.2f ms (%d)   refresh %.1f ms (%d)",
                 simAvg, simMax, drawAvg, r.worker.stepMs, r.worker.steps, r.lastRefreshMs, r.refreshes)
+                + "\n" + LeafRender.overlayLine()
                 + "\n" + String.format(Locale.ROOT, "region origin %.0f,%.0f   chunks scanned %d/%d",
                 sim.originX(), sim.originY(), r.slotsScanned, Region.SLOTS);
     }
