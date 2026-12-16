@@ -1,0 +1,245 @@
+package pzmod.fallingleaves.core.deposit;
+
+import java.util.Arrays;
+import pzmod.fallingleaves.core.collide.ObstacleGrid;
+
+/**
+ * Leaves lying on one z level (plan §3.7): per subcell (8 × 8 per tile, same grid as the {@link ObstacleGrid}) the
+ * number of leaves, their mean wetness and a representative colour. A lying leaf adds {@code layer} metres to the
+ * surface, so piles have height and slopes: {@link #relax} lets them slide down to the angle of repose (sandpile
+ * automaton), and the leaf simulation lifts leaves off where the wind is strong enough. Integer counts: leaves are
+ * never created or lost here, only moved or handed over.
+ *
+ * <p>The floor under the leaves ({@link #base}) comes from the obstacles: open ground 0, the top of curbs, roofs and
+ * vehicles; walls and fences carry no leaves ({@link #NO_FLOOR}). Work is limited to tiles that hold leaves.
+ * No allocation after construction.
+ */
+public final class DepositGrid {
+    /** Subcells per tile side. */
+    public static final int TILE = 8;
+    /** Base height of subcells where leaves cannot lie (walls, fences). */
+    public static final float NO_FLOOR = Float.POSITIVE_INFINITY;
+    public static final int MAX_COUNT = 65535;
+
+    public final int width;
+    public final int height;
+    public final float cell;
+    /** Thickness one leaf adds to the layer of its subcell, metres. */
+    public final float layer;
+    public final int tilesX;
+    public final int tilesY;
+
+    private final char[] count;
+    private final byte[] wet;
+    private final byte[] colour;
+    private final float[] base;
+    private final int[] tileCount;
+    private long total;
+    private int rng;
+
+    public DepositGrid(int width, int height, float cell, float layer, int seed) {
+        if (width <= 0 || height <= 0 || !(cell > 0f) || !(layer > 0f))
+            throw new IllegalArgumentException("bad deposit grid " + width + "x" + height + " cell " + cell + " layer " + layer);
+        this.width = width;
+        this.height = height;
+        this.cell = cell;
+        this.layer = layer;
+        tilesX = (width + TILE - 1) / TILE;
+        tilesY = (height + TILE - 1) / TILE;
+        int n = width * height;
+        count = new char[n];
+        wet = new byte[n];
+        colour = new byte[n];
+        base = new float[n];
+        tileCount = new int[tilesX * tilesY];
+        rng = seed * 0x2545F491 | 1;
+    }
+
+    /** Takes the floor heights from {@code grid} (same size); call again when the obstacles change. */
+    public void setBase(ObstacleGrid grid) {
+        if (grid.width != width || grid.height != height)
+            throw new IllegalArgumentException("grid " + grid.width + "x" + grid.height + " vs deposit " + width + "x" + height);
+        for (int j = 0; j < height; j++)
+            for (int i = 0; i < width; i++) {
+                float h = grid.obstacleHeight(i, j);
+                byte s = grid.surface(i, j);
+                base[i + j * width] = h > 0f && (s == ObstacleGrid.SURFACE_WALL || s == ObstacleGrid.SURFACE_FENCE) ? NO_FLOOR : h;
+            }
+    }
+
+    /** Removes every leaf. */
+    public void clear() {
+        Arrays.fill(count, (char) 0);
+        Arrays.fill(wet, (byte) 0);
+        Arrays.fill(colour, (byte) 0);
+        Arrays.fill(tileCount, 0);
+        total = 0;
+    }
+
+    public boolean inside(int i, int j) {
+        return i >= 0 && j >= 0 && i < width && j < height;
+    }
+
+    public int count(int i, int j) { return count[i + j * width]; }
+    /** Mean wetness of the leaves in the subcell, 0..1. */
+    public float wetness(int i, int j) { return (wet[i + j * width] & 0xff) / 255f; }
+    /** Colour (atlas kind) of a leaf drawn uniformly from the subcell. */
+    public int colour(int i, int j) { return colour[i + j * width] & 0xff; }
+    /** Floor height under the leaves, or {@link #NO_FLOOR}. */
+    public float base(int i, int j) { return base[i + j * width]; }
+    public boolean hasFloor(int i, int j) { return base[i + j * width] != NO_FLOOR; }
+    /** Top of the leaf layer: floor + count × layer ({@link #NO_FLOOR} on walls). */
+    public float surface(int i, int j) {
+        int k = i + j * width;
+        return base[k] + count[k] * layer;
+    }
+    /** Leaves in tile {@code (tx, ty)}. */
+    public int tileCount(int tx, int ty) { return tileCount[tx + ty * tilesX]; }
+    public long total() { return total; }
+
+    /**
+     * Lays one leaf of colour {@code kind} and wetness {@code leafWet} (0..1) into subcell {@code (i, j)}.
+     * Refused (false) where there is no floor or the subcell is full.
+     */
+    public boolean add(int i, int j, int kind, float leafWet) {
+        int k = i + j * width;
+        if (base[k] == NO_FLOOR || count[k] >= MAX_COUNT) return false;
+        int c = count[k];
+        wet[k] = (byte) Math.round(((wet[k] & 0xff) * c + clamp01(leafWet) * 255f) / (c + 1));
+        if (nextInt(c + 1) == 0) colour[k] = (byte) kind; // reservoir sampling: a uniform pick of the contents
+        count[k] = (char) (c + 1);
+        tileCount[tile(i, j)]++;
+        total++;
+        return true;
+    }
+
+    /** Takes up to {@code n} leaves out of subcell {@code (i, j)}; returns how many were taken. */
+    public int remove(int i, int j, int n) {
+        int k = i + j * width;
+        int m = Math.min(n, count[k]);
+        if (m <= 0) return 0;
+        count[k] = (char) (count[k] - m);
+        if (count[k] == 0) wet[k] = 0;
+        tileCount[tile(i, j)] -= m;
+        total -= m;
+        return m;
+    }
+
+    /** Receives the leaves {@link #relax} wants to drop over an edge higher than its cliff height. */
+    public interface Spill {
+        /**
+         * {@code n} leaves of subcell {@code (i, j)} fall towards the lower subcell {@code (toI, toJ)}; returns how
+         * many were accepted (turned into falling leaves) — those are removed from the grid.
+         */
+        int spill(int i, int j, int toI, int toJ, int n);
+    }
+
+    /**
+     * One pass of the sandpile automaton over the tiles with leaves: where the surface drops to a neighbour (8
+     * neighbours) more steeply than {@code maxSlope} (tan of the angle of repose), enough leaves to restore the slope
+     * move to the steepest one. Over an edge whose floor drops more than {@code cliffHeight} (roof edge) they are
+     * handed to {@code spill} instead of jumping down. Repeated passes converge; one pass moves each subcell once.
+     */
+    public void relax(float maxSlope, float cliffHeight, Spill spill) {
+        float straight = maxSlope * cell, diagonal = straight * 1.41421356f;
+        for (int ty = 0; ty < tilesY; ty++)
+            for (int tx = 0; tx < tilesX; tx++) {
+                if (tileCount[tx + ty * tilesX] == 0) continue;
+                int i0 = tx * TILE, j0 = ty * TILE;
+                int i1 = Math.min(i0 + TILE, width), j1 = Math.min(j0 + TILE, height);
+                for (int j = j0; j < j1; j++)
+                    for (int i = i0; i < i1; i++) {
+                        int k = i + j * width;
+                        int c = count[k];
+                        if (c == 0) continue;
+                        float s = base[k] + c * layer;
+                        float best = 0f;
+                        int bi = -1, bj = -1;
+                        for (int dj = -1; dj <= 1; dj++)
+                            for (int di = -1; di <= 1; di++) {
+                                if ((di | dj) == 0) continue;
+                                int ni = i + di, nj = j + dj;
+                                if (ni < 0 || nj < 0 || ni >= width || nj >= height) continue;
+                                int nk = ni + nj * width;
+                                if (base[nk] == NO_FLOOR) continue;
+                                float excess = s - (base[nk] + count[nk] * layer) - ((di & dj) != 0 ? diagonal : straight);
+                                if (excess > best) {
+                                    best = excess;
+                                    bi = ni;
+                                    bj = nj;
+                                }
+                            }
+                        if (bi < 0) continue;
+                        int n = Math.min(c, (int) Math.ceil(best / (2f * layer)));
+                        int bk = bi + bj * width;
+                        if (base[k] - base[bk] > cliffHeight) {
+                            int taken = spill.spill(i, j, bi, bj, n);
+                            if (taken > 0) remove(i, j, Math.min(taken, n));
+                        } else {
+                            move(k, i, j, bk, bi, bj, n);
+                        }
+                    }
+            }
+    }
+
+    /**
+     * Moves the wetness of every subcell with leaves towards {@code target} (0..1) by the fraction {@code wetRate}
+     * when wetting and {@code dryRate} when drying; stochastic rounding keeps slow drying exact on average.
+     */
+    public void relaxWetness(float target, float wetRate, float dryRate) {
+        float t = clamp01(target) * 255f;
+        for (int ty = 0; ty < tilesY; ty++)
+            for (int tx = 0; tx < tilesX; tx++) {
+                if (tileCount[tx + ty * tilesX] == 0) continue;
+                int i0 = tx * TILE, j0 = ty * TILE;
+                int i1 = Math.min(i0 + TILE, width), j1 = Math.min(j0 + TILE, height);
+                for (int j = j0; j < j1; j++)
+                    for (int i = i0; i < i1; i++) {
+                        int k = i + j * width;
+                        if (count[k] == 0) continue;
+                        int w = wet[k] & 0xff;
+                        float d = (t - w) * (t > w ? wetRate : dryRate);
+                        int nw = w + (int) Math.floor(d + nextFloat());
+                        wet[k] = (byte) Math.max(0, Math.min(255, nw));
+                    }
+            }
+    }
+
+    private void move(int k, int i, int j, int bk, int bi, int bj, int n) {
+        int cb = count[bk];
+        n = Math.min(n, MAX_COUNT - cb);
+        if (n <= 0) return;
+        wet[bk] = (byte) Math.round(((wet[bk] & 0xff) * cb + (wet[k] & 0xff) * n) / (float) (cb + n));
+        if (nextInt(cb + n) < n) colour[bk] = colour[k];
+        count[bk] = (char) (cb + n);
+        count[k] = (char) (count[k] - n);
+        if (count[k] == 0) wet[k] = 0;
+        tileCount[tile(i, j)] -= n;
+        tileCount[tile(bi, bj)] += n;
+    }
+
+    private int tile(int i, int j) {
+        return i / TILE + (j / TILE) * tilesX;
+    }
+
+    private int nextRaw() {
+        int x = rng;
+        x ^= x << 13;
+        x ^= x >>> 17;
+        x ^= x << 5;
+        rng = x;
+        return x;
+    }
+
+    private int nextInt(int bound) {
+        return (int) (((nextRaw() >>> 1) & 0xffffffffL) * bound >>> 31);
+    }
+
+    private float nextFloat() {
+        return (nextRaw() >>> 8) / 16777216f;
+    }
+
+    private static float clamp01(float v) {
+        return v < 0f ? 0f : (v > 1f ? 1f : v);
+    }
+}

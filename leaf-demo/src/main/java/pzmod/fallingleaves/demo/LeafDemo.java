@@ -13,9 +13,11 @@ import pzmod.fallingleaves.core.wind.WindField;
 import pzmod.fallingleaves.core.wind.WindParams;
 
 /**
- * Headless dev harness ({@code gradlew :leaf-demo:run}, optional args {@code wind} / {@code bench}). Writes to
- * {@code demo-out/} (git-ignored): {@code wind_<scene>.png} (speed + arrows | vorticity), {@code wind_metrics.csv},
- * and prints the wind-step benchmark (plan §4: ≤ 3 ms per 128 × 128 step).
+ * Headless dev harness ({@code gradlew :leaf-demo:run}, optional arg {@code wind | bench | flight | leaves |
+ * leafbench}). Writes to {@code demo-out/} (git-ignored): {@code wind_<scene>.png} (speed + arrows | vorticity),
+ * {@code wind_metrics.csv}, {@code leaves_<scene>_<t>s.png} and {@code leaf_metrics.csv}; prints the wind-step and
+ * leaf-step benchmarks (plan §4: ≤ 3 ms per 128 × 128 wind step, ≤ 1.5 ms per frame for 3000 leaves) and the
+ * calm-air flight figures.
  */
 public final class LeafDemo {
     private LeafDemo() {}
@@ -27,6 +29,9 @@ public final class LeafDemo {
         System.out.println("leaf-demo (format " + LeafCore.FORMAT_VERSION + ") -> " + out.toAbsolutePath());
         if (what.equals("all") || what.equals("wind")) windScenes(out);
         if (what.equals("all") || what.equals("bench")) windBench();
+        if (what.equals("all") || what.equals("flight")) LeafProbe.run();
+        if (what.equals("all") || what.equals("leaves")) LeafScenesDemo.scenes(out);
+        if (what.equals("all") || what.equals("bench") || what.equals("leafbench")) LeafScenesDemo.bench();
     }
 
     private static void windScenes(Path out) throws IOException {

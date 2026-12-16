@@ -1,0 +1,570 @@
+package pzmod.fallingleaves.core.leaf;
+
+import pzmod.fallingleaves.core.collide.ObstacleGrid;
+import pzmod.fallingleaves.core.collide.Sdf;
+import pzmod.fallingleaves.core.deposit.DepositGrid;
+import pzmod.fallingleaves.core.wind.WindSampler;
+
+/**
+ * Leaves of one region and z level (plan §3.6–3.7): moving leaves ({@link LeafParticles}) over the obstacles of an
+ * {@link ObstacleGrid}, lying leaves in a {@link DepositGrid} of the same size. Coordinates are world metres; the
+ * grids start at {@link #setOrigin origin}. A leaf's life:
+ * <ol>
+ * <li><b>Flying</b> — a falling plate: quadratic drag, strong across the plate and weak along it (so a tilted leaf
+ *     glides), a moment turning it broadside to the relative air, rotational damping and an alternating shedding
+ *     moment. Together: side-to-side flutter with a period of 0.5–1 s, tumbling in strong flow, ~1.2 m/s settling in
+ *     calm air. Drag is integrated implicitly, so gusts cannot blow the step up. Walls stop it (axis by axis on the
+ *     subcell grid, sub-stepped so thin walls do not leak); fences catch it although air passes.</li>
+ * <li><b>Sliding</b> — lying on a floor (ground, curb, roof, vehicle or a pile), pushed by the surface wind against
+ *     static / kinetic friction; climbs at most {@code stepUp}, so curbs and walls stop it and it piles up there;
+ *     falls off higher edges; hops back into the air in strong wind.</li>
+ * <li><b>Lying</b> — still for {@code restTime}: handed to the deposit grid, the particle is freed. The deposit pass
+ *     ({@code depositHz}) slides piles to the angle of repose, spills leaves over roof edges as falling leaves and
+ *     lifts leaves off where the surface wind beats the threshold (higher for wet leaves).</li>
+ * </ol>
+ * Leaves are conserved: {@code emitted() == leaves.count() + deposit.total() + exited()}. Deterministic for a seed;
+ * no allocation in {@link #update} / {@link #step}.
+ */
+public final class LeafSim {
+    private static final float PI = (float) Math.PI;
+    private static final float TWO_PI = 2f * PI;
+    private static final WindSampler CALM = (x, y, z, out) -> {
+        out[0] = 0f;
+        out[1] = 0f;
+    };
+
+    public final LeafParams params;
+    public final ObstacleGrid obstacles;
+    public final LeafParticles leaves;
+    public final DepositGrid deposit;
+    private final Sdf sdf;
+    private final float cell;
+    private final DepositGrid.Spill spillHandler = this::spill;
+    private final float[] w = new float[2];
+    private final float[] grad = new float[2];
+
+    private float originX;
+    private float originY;
+    private WindSampler wind = CALM;
+    private float wetTarget;
+    private float accumulator;
+    private float depositClock;
+    private float time;
+    private int rng;
+    private long emitted;
+    private long exited;
+    private long released;
+
+    public LeafSim(ObstacleGrid obstacles, LeafParams params, int capacity, int seed) {
+        this.obstacles = obstacles;
+        this.params = params;
+        params.clamp();
+        cell = obstacles.cell;
+        leaves = new LeafParticles(capacity);
+        deposit = new DepositGrid(obstacles.width, obstacles.height, cell, params.leafLayer, seed ^ 0x6a09e667);
+        sdf = new Sdf(obstacles.width, obstacles.height);
+        rng = seed * 0x9E3779B9 | 1;
+        obstaclesChanged();
+    }
+
+    /** Recomputes what depends on the obstacles (call after changing the grid). */
+    public void obstaclesChanged() {
+        sdf.compute(obstacles, 0.01f, true);
+        deposit.setBase(obstacles);
+    }
+
+    /** World metres of the grids' corner. */
+    public void setOrigin(float worldX, float worldY) {
+        originX = worldX;
+        originY = worldY;
+    }
+
+    public float originX() { return originX; }
+    public float originY() { return originY; }
+    public float time() { return time; }
+    /** Leaves put in by {@link #emit}. */
+    public long emitted() { return emitted; }
+    /** Leaves that left the region (blown out of the grid). */
+    public long exited() { return exited; }
+    /** Leaves the wind lifted off the deposit so far. */
+    public long released() { return released; }
+
+    /** Wind source; null = calm. */
+    public void setWind(WindSampler sampler) {
+        wind = sampler == null ? CALM : sampler;
+    }
+
+    /** Wetness the leaves move towards (rain 1, dry 0); they soak in {@code wettingTime} and dry in {@code dryingTime}. */
+    public void setWetness(float target) {
+        wetTarget = target < 0f ? 0f : (target > 1f ? 1f : target);
+    }
+
+    /**
+     * Wind speed at which a lying leaf of wetness {@code wet} starts to move on a surface with static friction
+     * {@code mu}, m/s.
+     */
+    public float thresholdSpeed(float mu, float wet) {
+        LeafParams p = params;
+        return p.dryThreshold * (float) Math.sqrt(mu / p.muReference) * (1f + p.wetGrip * wet);
+    }
+
+    /** Static friction of a leaf lying in subcell {@code (i, j)}: the leaf layer when covered, else the floor. */
+    public float frictionAt(int i, int j) {
+        if (deposit.count(i, j) >= params.coverLeaves) return params.muLeaves;
+        int s = obstacles.surface(i, j);
+        return s >= 0 && s < params.muSurface.length ? params.muSurface[s] : params.muReference;
+    }
+
+    /**
+     * A new falling leaf at world metres {@code (x, y, z)} with velocity {@code (vx, vy, vz)}, colour {@code kind}
+     * (atlas index 0..255) and wetness 0..1. Refused (false) outside the grid, inside an obstacle or when the pool is
+     * full. A leaf below the surface starts on it.
+     */
+    public boolean emit(float x, float y, float z, float vx, float vy, float vz, int kind, float wet) {
+        int i = cellX(x), j = cellY(y);
+        if (!deposit.inside(i, j) || obstacles.obstacleHeight(i, j) > z && !deposit.hasFloor(i, j)) return false;
+        float s = deposit.surface(i, j);
+        if (obstacles.obstacleHeight(i, j) > z) z = s;
+        if (spawn(x, y, Math.max(z, s), vx, vy, vz, kind, wet, LeafParticles.FLYING) < 0) return false;
+        emitted++;
+        return true;
+    }
+
+    /** Removes every leaf, moving and lying; counters restart. */
+    public void clear() {
+        leaves.clear();
+        deposit.clear();
+        emitted = exited = released = 0;
+        accumulator = depositClock = 0f;
+    }
+
+    /** Advances by a frame of {@code frameDt} seconds in fixed steps (at most {@code maxSubsteps}; the rest is dropped). */
+    public void update(float frameDt) {
+        params.clamp();
+        accumulator += Math.max(0f, frameDt);
+        int n = 0;
+        while (accumulator >= params.dt && n < params.maxSubsteps) {
+            stepClamped();
+            accumulator -= params.dt;
+            n++;
+        }
+        if (accumulator >= params.dt) accumulator = 0f;
+    }
+
+    /** One fixed step of {@code params.dt}. */
+    public void step() {
+        params.clamp();
+        stepClamped();
+    }
+
+    private void stepClamped() {
+        float dt = params.dt;
+        time += dt;
+        float wetA = dt / params.wettingTime, wetD = dt / params.dryingTime;
+        int i = 0;
+        while (i < leaves.count) {
+            float lw = leaves.wet[i];
+            leaves.wet[i] = lw + (wetTarget - lw) * (wetTarget > lw ? wetA : wetD);
+            boolean alive = leaves.state[i] == LeafParticles.FLYING ? fly(i, dt) : slide(i, dt);
+            if (alive) i++;
+        }
+        float ddt = 1f / params.depositHz;
+        depositClock += dt;
+        if (depositClock >= ddt) {
+            depositClock -= ddt;
+            depositPass(ddt);
+        }
+    }
+
+    // ------------------------------------------------------------------------------------------------ flight
+
+    private boolean fly(int i, float dt) {
+        LeafParticles L = leaves;
+        LeafParams p = params;
+        float x = L.x[i], y = L.y[i], z = L.z[i];
+        wind.sample(x, y, z, w);
+        float wx = w[0], wy = w[1];
+        float turb = p.turbulence * (float) Math.sqrt(wx * wx + wy * wy) + p.turbulenceFloor;
+        float tp = time * 1.3f + L.dragScale[i] * 37f;
+        wx += turb * (float) Math.sin(tp + x * 0.9f);
+        wy += turb * (float) Math.sin(1.37f * tp + y * 0.9f + 2f);
+
+        float m = 1f + p.wetMass * L.wet[i];
+        float th = L.theta[i], ph = L.phi[i];
+        float ct = (float) Math.cos(th), st = (float) Math.sin(th);
+        float cp = (float) Math.cos(ph), sp = (float) Math.sin(ph);
+        // plate frame: t1 along the flutter plane (tilted by theta), t2 horizontal across it, n the normal
+        float t1x = cp * ct, t1y = sp * ct, t1z = st;
+        float t2x = -sp, t2y = cp;
+        float nx = -st * cp, ny = -st * sp, nz = ct;
+        float rx = L.vx[i] - wx, ry = L.vy[i] - wy, rz = L.vz[i];
+        float a1 = rx * t1x + ry * t1y + rz * t1z;
+        float a2 = rx * t2x + ry * t2y;
+        float an = rx * nx + ry * ny + rz * nz;
+        float rel = (float) Math.sqrt(rx * rx + ry * ry + rz * rz);
+
+        // pitch: broadside-seeking moment + shedding, saturated above torqueSpeed
+        float q2 = a1 * a1 + an * an;
+        float lim = p.torqueSpeed * p.torqueSpeed;
+        float sat = q2 > lim ? lim / q2 : 1f;
+        float shed = L.shedPhase[i] + TWO_PI * L.shedFreq[i] * dt;
+        if (shed > TWO_PI) shed -= TWO_PI;
+        L.shedPhase[i] = shed;
+        float tau = -p.pitchStiffness * a1 * an * sat + p.shedTorque * L.shedAmp[i] * Math.min(q2, lim) * (float) Math.sin(shed);
+        float damp = p.pitchDamping + p.pitchDampingFlow * (float) Math.sqrt(Math.min(q2, lim));
+        float om = (L.omega[i] + tau / m * dt) / (1f + damp * dt);
+        th += om * dt;
+        if (th > PI) th -= TWO_PI;
+        else if (th < -PI) th += TWO_PI;
+        L.omega[i] = om;
+        L.theta[i] = th;
+        L.phi[i] = ph + L.phiRate[i] * dt;
+
+        // drag, implicit per plate axis: the relative velocity decays without overshoot at any speed
+        float drag = L.dragScale[i] / m;
+        an /= 1f + p.normalDrag * drag * rel * dt;
+        float tg = 1f / (1f + p.tangentDrag * drag * rel * dt);
+        a1 *= tg;
+        a2 *= tg;
+        float vx = wx + an * nx + a1 * t1x + a2 * t2x;
+        float vy = wy + an * ny + a1 * t1y + a2 * t2y;
+        float vz = an * nz + a1 * t1z - p.gravity * dt;
+
+        // move with collisions, sub-stepped so a step never skips a subcell
+        float dx = vx * dt, dy = vy * dt, dz = vz * dt;
+        int segs = 1 + (int) (Math.max(Math.abs(dx), Math.abs(dy)) / (0.9f * cell));
+        if (segs > 8) segs = 8;
+        dx /= segs;
+        dy /= segs;
+        dz /= segs;
+        int ci = cellX(x), cj = cellY(y);
+        for (int s = 0; s < segs; s++) {
+            float nxp = x + dx;
+            int ni = cellX(nxp);
+            if (ni != ci) {
+                if (ni < 0 || ni >= obstacles.width) return exit(i);
+                if (obstacles.obstacleHeight(ni, cj) > z) {
+                    vx = -vx * p.restitution;
+                    dx = 0f;
+                } else {
+                    x = nxp;
+                    ci = ni;
+                }
+            } else {
+                x = nxp;
+            }
+            float nyp = y + dy;
+            int nj = cellY(nyp);
+            if (nj != cj) {
+                if (nj < 0 || nj >= obstacles.height) return exit(i);
+                if (obstacles.obstacleHeight(ci, nj) > z) {
+                    vy = -vy * p.restitution;
+                    dy = 0f;
+                } else {
+                    y = nyp;
+                    cj = nj;
+                }
+            } else {
+                y = nyp;
+            }
+            z += dz;
+            if (!deposit.hasFloor(ci, cj) && z < obstacles.obstacleHeight(ci, cj)) {
+                // came down onto a wall or fence top: push out sideways along the distance gradient
+                if (!pushOut(i, x, y)) return exit(i);
+                x = L.x[i];
+                y = L.y[i];
+                ci = cellX(x);
+                cj = cellY(y);
+                if (!deposit.inside(ci, cj) || !deposit.hasFloor(ci, cj)) return exit(i);
+                vx *= p.restitution;
+                vy *= p.restitution;
+            }
+            float surf = deposit.surface(ci, cj); // infinite over a wall the leaf is flying above: no landing
+            if (z <= surf && deposit.hasFloor(ci, cj)) {
+                L.x[i] = x;
+                L.y[i] = y;
+                L.z[i] = surf;
+                L.vx[i] = vx * p.landingKeep;
+                L.vy[i] = vy * p.landingKeep;
+                L.vz[i] = 0f;
+                L.theta[i] = th > -0.5f * PI && th < 0.5f * PI ? 0f : PI;
+                L.omega[i] = 0f;
+                L.still[i] = 0f;
+                L.state[i] = LeafParticles.SLIDING;
+                return true;
+            }
+        }
+        L.x[i] = x;
+        L.y[i] = y;
+        L.z[i] = z;
+        L.vx[i] = vx;
+        L.vy[i] = vy;
+        L.vz[i] = vz;
+        return true;
+    }
+
+    /** Moves leaf {@code i} at {@code (x, y)} out of a wall along the SDF gradient; false if it cannot. */
+    private boolean pushOut(int i, float x, float y) {
+        for (int tries = 0; tries < 3; tries++) {
+            int ci = cellX(x), cj = cellY(y);
+            if (!deposit.inside(ci, cj)) return false;
+            float d = sdf.sample(x - originX, y - originY);
+            if (d > 0f && deposit.hasFloor(ci, cj)) {
+                leaves.x[i] = x;
+                leaves.y[i] = y;
+                return true;
+            }
+            sdf.gradient(ci, cj, grad);
+            if (grad[0] == 0f && grad[1] == 0f) return false;
+            float move = Math.max(-d, 0f) + 0.5f * cell;
+            x += grad[0] * move;
+            y += grad[1] * move;
+        }
+        int ci = cellX(x), cj = cellY(y);
+        if (!deposit.inside(ci, cj) || !deposit.hasFloor(ci, cj)) return false;
+        leaves.x[i] = x;
+        leaves.y[i] = y;
+        return true;
+    }
+
+    // ------------------------------------------------------------------------------------------------ sliding
+
+    private boolean slide(int i, float dt) {
+        LeafParticles L = leaves;
+        LeafParams p = params;
+        float x = L.x[i], y = L.y[i];
+        int ci = cellX(x), cj = cellY(y);
+        float z = deposit.surface(ci, cj);
+        wind.sample(x, y, z + p.surfaceProbe, w);
+        float wx = w[0], wy = w[1];
+        float vx = L.vx[i], vy = L.vy[i];
+        float wet = L.wet[i];
+        float mu = frictionAt(ci, cj);
+        float grip = 1f + p.wetGrip * wet;
+        float resist = p.gravity * mu * grip * grip;
+        float kSlide = p.gravity * p.muReference / (p.dryThreshold * p.dryThreshold);
+        float rx = wx - vx, ry = wy - vy;
+        float rs = (float) Math.sqrt(rx * rx + ry * ry);
+        float ax = kSlide * rs * rx, ay = kSlide * rs * ry;
+        float am = (float) Math.sqrt(ax * ax + ay * ay);
+        float vs = (float) Math.sqrt(vx * vx + vy * vy);
+        if (vs < p.restSpeed) {
+            if (am <= resist) {
+                vx = 0f;
+                vy = 0f;
+            } else {
+                float f = (am - resist) / am * dt;
+                vx += ax * f;
+                vy += ay * f;
+            }
+        } else {
+            float rk = resist * p.kineticRatio / vs;
+            float ovx = vx, ovy = vy;
+            vx += (ax - rk * vx) * dt;
+            vy += (ay - rk * vy) * dt;
+            if (vx * ovx + vy * ovy < 0f && am <= resist) {
+                vx = 0f;
+                vy = 0f;
+            }
+        }
+
+        // strong wind: hop back into the air
+        float ws = (float) Math.sqrt(wx * wx + wy * wy);
+        float lift = p.liftFactor * thresholdSpeed(mu, wet);
+        if (ws > lift && nextFloat() < p.liftRate * (ws / lift - 1f) * dt) {
+            L.vx[i] = vx;
+            L.vy[i] = vy;
+            L.vz[i] = p.liftKick * (0.5f + nextFloat());
+            L.z[i] = z + 0.01f;
+            L.theta[i] = (nextFloat() * 2f - 1f) * PI;
+            L.omega[i] = (nextFloat() * 2f - 1f) * 6f;
+            L.state[i] = LeafParticles.FLYING;
+            return true;
+        }
+
+        float dx = vx * dt, dy = vy * dt;
+        int segs = 1 + (int) (Math.max(Math.abs(dx), Math.abs(dy)) / (0.9f * cell));
+        if (segs > 8) segs = 8;
+        dx /= segs;
+        dy /= segs;
+        boolean falls = false;
+        for (int s = 0; s < segs && !falls; s++) {
+            float nxp = x + dx;
+            int ni = cellX(nxp);
+            if (ni != ci) {
+                if (ni < 0 || ni >= obstacles.width) return exit(i);
+                float sn = deposit.surface(ni, cj);
+                if (sn > z + p.stepUp) {
+                    vx = 0f;
+                    dx = 0f;
+                } else {
+                    falls = sn < z - p.cliffDrop;
+                    x = nxp;
+                    ci = ni;
+                    if (!falls) z = sn;
+                }
+            } else {
+                x = nxp;
+            }
+            if (falls) break;
+            float nyp = y + dy;
+            int nj = cellY(nyp);
+            if (nj != cj) {
+                if (nj < 0 || nj >= obstacles.height) return exit(i);
+                float sn = deposit.surface(ci, nj);
+                if (sn > z + p.stepUp) {
+                    vy = 0f;
+                    dy = 0f;
+                } else {
+                    falls = sn < z - p.cliffDrop;
+                    y = nyp;
+                    cj = nj;
+                    if (!falls) z = sn;
+                }
+            } else {
+                y = nyp;
+            }
+        }
+        L.x[i] = x;
+        L.y[i] = y;
+        L.vx[i] = vx;
+        L.vy[i] = vy;
+        if (falls) { // over an edge: falls from the height it had
+            L.z[i] = z;
+            L.vz[i] = 0f;
+            L.omega[i] = (nextFloat() * 2f - 1f) * 2f;
+            L.state[i] = LeafParticles.FLYING;
+            return true;
+        }
+        L.z[i] = deposit.surface(ci, cj);
+        if (vx * vx + vy * vy < p.restSpeed * p.restSpeed) L.still[i] += dt;
+        else L.still[i] = 0f;
+        if (L.still[i] >= p.restTime) {
+            if (deposit.add(ci, cj, L.kind[i] & 0xff, wet)) {
+                L.remove(i);
+                return false;
+            }
+            L.still[i] = 0f;
+        }
+        return true;
+    }
+
+    // ------------------------------------------------------------------------------------------------ deposit pass
+
+    private void depositPass(float ddt) {
+        LeafParams p = params;
+        deposit.relax((float) Math.tan(Math.toRadians(p.reposeDeg)), p.cliffHeight, spillHandler);
+        deposit.relaxWetness(wetTarget, ddt / p.wettingTime, ddt / p.dryingTime);
+        remobilize(ddt);
+    }
+
+    /** Lifts leaves off subcells where the surface wind beats the threshold, as sliding leaves. */
+    private void remobilize(float ddt) {
+        LeafParams p = params;
+        DepositGrid d = deposit;
+        for (int ty = 0; ty < d.tilesY; ty++)
+            for (int tx = 0; tx < d.tilesX; tx++) {
+                if (d.tileCount(tx, ty) == 0) continue;
+                int i0 = tx * DepositGrid.TILE, j0 = ty * DepositGrid.TILE;
+                int i1 = Math.min(i0 + DepositGrid.TILE, d.width), j1 = Math.min(j0 + DepositGrid.TILE, d.height);
+                for (int j = j0; j < j1; j++)
+                    for (int i = i0; i < i1; i++) {
+                        int c = d.count(i, j);
+                        if (c == 0) continue;
+                        if (leaves.free() == 0) return;
+                        float s = d.surface(i, j);
+                        float cx = originX + (i + 0.5f) * cell, cy = originY + (j + 0.5f) * cell;
+                        wind.sample(cx, cy, s + p.surfaceProbe, w);
+                        float ws = (float) Math.sqrt(w[0] * w[0] + w[1] * w[1]);
+                        float wet = d.wetness(i, j);
+                        float thr = thresholdSpeed(frictionAt(i, j), wet);
+                        if (ws <= thr) continue;
+                        // the leaf must be able to move downwind: not against a wall or a higher step
+                        int di = Math.round(w[0] / ws), dj = Math.round(w[1] / ws);
+                        int ni = i + di, nj = j + dj;
+                        if (d.inside(ni, nj) && d.surface(ni, nj) > s + p.stepUp) continue;
+                        float expected = p.remobilizeRate * Math.min(c, p.exposedLeaves) * (ws / thr - 1f) * ddt;
+                        int n = (int) (expected + nextFloat());
+                        n = Math.min(Math.min(n, c), Math.min(p.maxReleasePerCell, leaves.free()));
+                        if (n <= 0) continue;
+                        int kind = d.colour(i, j);
+                        d.remove(i, j, n);
+                        float z = d.surface(i, j);
+                        for (int k = 0; k < n; k++) {
+                            float px = cx + (nextFloat() - 0.5f) * 0.9f * cell, py = cy + (nextFloat() - 0.5f) * 0.9f * cell;
+                            spawn(px, py, z, 0f, 0f, 0f, kind, wet, LeafParticles.SLIDING);
+                        }
+                        released += n;
+                    }
+            }
+    }
+
+    /** Deposit spill over a roof edge: up to {@code n} leaves fall from the edge of {@code (i, j)} into {@code (ti, tj)}. */
+    private int spill(int i, int j, int ti, int tj, int n) {
+        int m = Math.min(n, Math.min(params.maxReleasePerCell, leaves.free()));
+        if (m <= 0) return 0;
+        float z = deposit.surface(i, j);
+        int kind = deposit.colour(i, j);
+        float wet = deposit.wetness(i, j);
+        int di = ti - i, dj = tj - j;
+        for (int k = 0; k < m; k++) {
+            // just across the shared edge, inside the lower subcell
+            float px = originX + (ti + 0.5f - 0.45f * di + (di == 0 ? (nextFloat() - 0.5f) * 0.9f : 0f)) * cell;
+            float py = originY + (tj + 0.5f - 0.45f * dj + (dj == 0 ? (nextFloat() - 0.5f) * 0.9f : 0f)) * cell;
+            spawn(px, py, z, 0.3f * di, 0.3f * dj, 0f, kind, wet, LeafParticles.FLYING);
+        }
+        released += m;
+        return m;
+    }
+
+    // ------------------------------------------------------------------------------------------------ helpers
+
+    private int spawn(float x, float y, float z, float vx, float vy, float vz, int kind, float wet, byte state) {
+        int i = leaves.add();
+        if (i < 0) return -1;
+        LeafParticles L = leaves;
+        LeafParams p = params;
+        L.x[i] = x;
+        L.y[i] = y;
+        L.z[i] = z;
+        L.vx[i] = vx;
+        L.vy[i] = vy;
+        L.vz[i] = vz;
+        L.theta[i] = state == LeafParticles.FLYING ? (nextFloat() * 2f - 1f) * 0.6f : 0f;
+        L.omega[i] = 0f;
+        L.phi[i] = nextFloat() * TWO_PI;
+        L.phiRate[i] = (nextFloat() * 2f - 1f) * p.spinRate;
+        L.shedPhase[i] = nextFloat() * TWO_PI;
+        L.shedFreq[i] = p.shedFreqMin + (p.shedFreqMax - p.shedFreqMin) * nextFloat();
+        L.shedAmp[i] = 0.5f + nextFloat();
+        L.dragScale[i] = 0.8f + 0.4f * nextFloat();
+        L.wet[i] = wet < 0f ? 0f : (wet > 1f ? 1f : wet);
+        L.still[i] = 0f;
+        L.state[i] = state;
+        L.kind[i] = (byte) kind;
+        return i;
+    }
+
+    private boolean exit(int i) {
+        leaves.remove(i);
+        exited++;
+        return false;
+    }
+
+    private int cellX(float x) {
+        return (int) Math.floor((x - originX) / cell);
+    }
+
+    private int cellY(float y) {
+        return (int) Math.floor((y - originY) / cell);
+    }
+
+    private float nextFloat() {
+        int x = rng;
+        x ^= x << 13;
+        x ^= x >>> 17;
+        x ^= x << 5;
+        rng = x;
+        return (x >>> 8) / 16777216f;
+    }
+}

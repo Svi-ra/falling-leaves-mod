@@ -5,7 +5,12 @@ package pzmod.fallingleaves.core.wind;
  * {@link #copyFrom} and publishes it (double buffer); the main and render threads only {@link #sample}. Holds
  * cell-centred velocity, the shelter height and the gust parameters, so it also answers above the ground layer.
  */
-public final class WindSnapshot {
+public final class WindSnapshot implements WindSampler {
+    /** Below this fraction of the shelter height the near-ground field applies unchanged. */
+    public static final float WAKE_TOP = 0.6f;
+    /** From this fraction of the shelter height up the wind is the free stream. */
+    public static final float FREE_FROM = 1.3f;
+
     public final int nx;
     public final int ny;
     public final float cell;
@@ -56,8 +61,11 @@ public final class WindSnapshot {
     /**
      * Wind at world metres {@code (x, y)} and height {@code z} above the floor into {@code out[0..1]}: the field near
      * the ground, blending to the free stream (background × gust) as {@code z} rises past the local shelter height
-     * (smoothstep over {@code z / max(shelter, 0.5 m)}, plan §3.4 "Высота"). Outside the window: free stream.
+     * {@code h = max(shelter, 0.5 m)}: the field up to {@link #WAKE_TOP}·h (a building's wake is calm almost to its
+     * roof), smoothstep to the free stream at {@link #FREE_FROM}·h (plan §3.4 "Высота", DECISIONS D21). Outside the
+     * window: free stream.
      */
+    @Override
     public void sample(float x, float y, float z, float[] out) {
         float g = Gusts.factor(x, y, time, bgX, bgY, gustAmplitude, gustLength, seed);
         float freeX = bgX * g, freeY = bgY * g;
@@ -74,7 +82,8 @@ public final class WindSnapshot {
         int k = i0 + j0 * nx;
         float fieldX = lerp2(cu, k, tx, ty), fieldY = lerp2(cv, k, tx, ty);
         float h = Math.max(lerp2(shelter, k, tx, ty), 0.5f);
-        float t = z <= 0f ? 0f : Math.min(1f, z / h);
+        float t = (z / h - WAKE_TOP) / (FREE_FROM - WAKE_TOP);
+        t = t <= 0f ? 0f : (t >= 1f ? 1f : t);
         float blend = t * t * (3f - 2f * t);
         out[0] = fieldX + (freeX - fieldX) * blend;
         out[1] = fieldY + (freeY - fieldY) * blend;

@@ -1,0 +1,137 @@
+package pzmod.fallingleaves.core.leaf;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.lang.management.ManagementFactory;
+import org.junit.jupiter.api.Test;
+import pzmod.fallingleaves.core.collide.ObstacleGrid;
+import pzmod.fallingleaves.core.scene.LeafFlight;
+import pzmod.fallingleaves.core.scene.LeafScenes;
+import pzmod.fallingleaves.core.scene.UniformWind;
+import pzmod.fallingleaves.core.wind.WindSnapshot;
+
+/** Stage 3 invariants of {@link LeafSim} (plan §5): flight in calm air, conservation, thresholds, determinism. */
+class LeafSimTest {
+
+    @Test
+    void calmSettlingSpeedAndFlutterAreInTheCorridor() {
+        LeafFlight.Result r = LeafFlight.measure(new LeafParams(), 0f, 300, 1);
+        assertTrue(r.meanSink() >= 1.0f && r.meanSink() <= 1.5f, "settling speed " + r.meanSink());
+        assertTrue(r.period() >= 0.5f && r.period() <= 1.2f, "side-to-side period " + r.period());
+        assertTrue(r.amplitude() > 0.03f, "leaves swing sideways: " + r.amplitude());
+        assertTrue(r.tumbling() > 0f && r.tumbling() < 0.5f, "some, not all, tumble: " + r.tumbling());
+    }
+
+    @Test
+    void wetLeavesFallFasterAndStraighter() {
+        LeafFlight.Result dry = LeafFlight.measure(new LeafParams(), 0f, 300, 2);
+        LeafFlight.Result wet = LeafFlight.measure(new LeafParams(), 1f, 300, 2);
+        assertTrue(wet.meanSink() > dry.meanSink() * 1.15f, "wet " + wet.meanSink() + " vs dry " + dry.meanSink());
+        assertTrue(wet.amplitude() < dry.amplitude(), "wet swing " + wet.amplitude() + " vs dry " + dry.amplitude());
+    }
+
+    @Test
+    void leavesAreConservedThroughFlightSlidingPilesAndRoofs() {
+        LeafScenes.Run run = new LeafScenes.Run(LeafScenes.lHouse(), new LeafParams(), 3);
+        LeafSim sim = run.sim;
+        for (int sec = 1; sec <= 30; sec++) {
+            run.runUntil(sec);
+            assertEquals(sim.emitted(), sim.leaves.count() + sim.deposit.total() + sim.exited(),
+                    "emitted = moving + lying + exited at t=" + sec);
+        }
+        assertTrue(sim.emitted() > 5000 && sim.deposit.total() > 500, "the scene did something");
+    }
+
+    @Test
+    void wetLeavesNeedStrongerWindToBeLifted() {
+        assertTrue(liftedFromLayer(0f, 5.5f) > 0, "dry leaves go at 5.5 m/s");
+        assertEquals(0, liftedFromLayer(1f, 5.5f), "soaked leaves stay at 5.5 m/s");
+        assertTrue(liftedFromLayer(1f, 9.5f) > 0, "soaked leaves go at 9.5 m/s");
+        LeafSim sim = new LeafSim(new ObstacleGrid(8, 8, 0.125f), new LeafParams(), 1, 1);
+        assertTrue(sim.thresholdSpeed(0.6f, 1f) > 1.7f * sim.thresholdSpeed(0.6f, 0f));
+    }
+
+    /** A 2 × 2 m layer of 30 leaves per subcell at wetness {@code wet}, 3 s of uniform wind: leaves lifted. */
+    private static long liftedFromLayer(float wet, float wind) {
+        ObstacleGrid g = new ObstacleGrid(256, 64, 0.125f);
+        LeafSim sim = new LeafSim(g, new LeafParams(), 4096, 1);
+        sim.setWetness(wet);
+        for (int j = 24; j < 40; j++)
+            for (int i = 24; i < 40; i++)
+                for (int k = 0; k < 30; k++) sim.deposit.add(i, j, 0, wet);
+        sim.setWind(new UniformWind(wind, 0f));
+        for (int s = 0; s < 180; s++) sim.step();
+        return sim.released();
+    }
+
+    @Test
+    void curbStopsLeavesSlidingOverAsphalt() {
+        ObstacleGrid g = new ObstacleGrid(128, 32, 0.125f);
+        g.fillRect(0, 0, 8, 4, 0f, 1f, ObstacleGrid.SURFACE_ASPHALT);
+        g.fillRect(8, 0, 16, 4, 0.15f, 1f, ObstacleGrid.SURFACE_CURB);
+        LeafSim sim = new LeafSim(g, new LeafParams(), 256, 1);
+        sim.setWind(new UniformWind(5f, 0f));
+        for (int k = 0; k < 100; k++) sim.emit(1f + k * 0.03f, 2f, 0.3f, 0f, 0f, 0f, 0, 0f);
+        for (int s = 0; s < 600; s++) sim.step();
+        long atCurb = 0;
+        for (int j = 0; j < 32; j++)
+            for (int i = 56; i < 64; i++) atCurb += sim.deposit.count(i, j);
+        assertEquals(sim.emitted(), sim.leaves.count() + sim.deposit.total() + sim.exited());
+        assertTrue(atCurb + sim.leaves.count() >= 95, "leaves held at the curb (lying " + atCurb + ", moving "
+                + sim.leaves.count() + ", lying on the lawn or gone " + (sim.deposit.total() - atCurb + sim.exited()) + ")");
+    }
+
+    @Test
+    void leavesFallOffRoofEdges() {
+        ObstacleGrid g = new ObstacleGrid(64, 32, 0.125f);
+        g.fillRect(0, 0, 4, 4, 3f, 0f, ObstacleGrid.SURFACE_ROOF);
+        LeafSim sim = new LeafSim(g, new LeafParams(), 64, 1);
+        for (int k = 0; k < 10; k++) sim.deposit.add(31, 16, 0, 0f); // roof edge subcell
+        for (int s = 0; s < 600; s++) sim.step();
+        assertEquals(10, sim.deposit.total());
+        assertEquals(0, sim.leaves.count());
+        long ground = 0;
+        for (int j = 0; j < 32; j++)
+            for (int i = 32; i < 64; i++) ground += sim.deposit.count(i, j);
+        assertEquals(10, ground, "all ten lie on the ground beside the house");
+    }
+
+    @Test
+    void sameSeedSameLeaves() {
+        assertArrayEquals(fingerprint(5), fingerprint(5));
+        assertTrue(!java.util.Arrays.equals(fingerprint(5), fingerprint(6)), "the seed matters");
+    }
+
+    private static long[] fingerprint(int seed) {
+        LeafScenes.Run run = new LeafScenes.Run(LeafScenes.curb(), new LeafParams(), seed);
+        run.runUntil(8f);
+        LeafSim sim = run.sim;
+        long h = 0;
+        for (int j = 0; j < sim.deposit.height; j++)
+            for (int i = 0; i < sim.deposit.width; i++) h = h * 31 + sim.deposit.count(i, j);
+        for (int k = 0; k < sim.leaves.count(); k++) h = h * 31 + Float.floatToIntBits(sim.leaves.x(k));
+        return new long[] {h, sim.leaves.count(), sim.deposit.total(), sim.exited()};
+    }
+
+    @Test
+    void stepDoesNotAllocate() {
+        LeafScenes.Run run = new LeafScenes.Run(LeafScenes.lHouse(), new LeafParams(), 1);
+        LeafSim sim = run.sim;
+        WindSnapshot snap = run.snapshot;
+        sim.setWind(snap);
+        int n = 0;
+        for (int k = 0; k < 2500; k++) sim.emit(4 + (k % 50) * 1.1f, 4 + (k / 50) * 1.1f, 2f + (k % 7), 0f, 0f, 0f, k & 7, 0f);
+        com.sun.management.ThreadMXBean mx = (com.sun.management.ThreadMXBean) ManagementFactory.getThreadMXBean();
+        for (int k = 0; k < 200; k++) sim.update(1f / 60f); // warm-up: JIT, every code path incl. deposit passes
+        long before = mx.getCurrentThreadAllocatedBytes();
+        for (int k = 0; k < 120; k++) {
+            sim.update(1f / 60f);
+            n += sim.emit(30f, 10f, 8f, 0f, 0f, 0f, 1, 0f) ? 1 : 0;
+        }
+        long allocated = mx.getCurrentThreadAllocatedBytes() - before;
+        assertEquals(0L, allocated, "bytes allocated by 120 frames (" + n + " emits)");
+        assertTrue(sim.leaves.count() > 1000);
+    }
+}

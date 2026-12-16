@@ -39,20 +39,28 @@ public final class Sdf {
 
     /** Recomputes from the subcells of {@code grid} that {@link ObstacleGrid#blocks block} at {@code minHeight}. */
     public void compute(ObstacleGrid grid, float minHeight) {
+        compute(grid, minHeight, false);
+    }
+
+    /**
+     * Recomputes from the subcells at least {@code minHeight} tall; with {@code porousSolid} porous ones (chain-link
+     * fences, hedges) count as solid too — for leaves, which a fence catches although the wind passes through it.
+     */
+    public void compute(ObstacleGrid grid, float minHeight, boolean porousSolid) {
         if (grid.width != width || grid.height != height)
             throw new IllegalArgumentException("grid " + grid.width + "x" + grid.height + " vs sdf " + width + "x" + height);
         cell = grid.cell;
         // outside: squared distance (in subcells) from every subcell centre to the nearest blocking centre
         for (int j = 0; j < height; j++)
             for (int i = 0; i < width; i++)
-                squared[i + j * width] = grid.blocks(i, j, minHeight) ? 0f : INF;
+                squared[i + j * width] = solid(grid, i, j, minHeight, porousSolid) ? 0f : INF;
         transform2d();
         for (int k = 0; k < squared.length; k++)
             distance[k] = squared[k] >= INF ? FAR : (squared[k] == 0f ? 0f : (float) Math.sqrt(squared[k]) - 0.5f);
         // inside: distance from blocking centres to the nearest open centre, stored negative
         for (int j = 0; j < height; j++)
             for (int i = 0; i < width; i++)
-                squared[i + j * width] = grid.blocks(i, j, minHeight) ? INF : 0f;
+                squared[i + j * width] = solid(grid, i, j, minHeight, porousSolid) ? INF : 0f;
         transform2d();
         for (int k = 0; k < squared.length; k++) {
             if (distance[k] == 0f)
@@ -60,6 +68,12 @@ public final class Sdf {
             if (distance[k] != FAR && distance[k] != -FAR)
                 distance[k] *= cell;
         }
+    }
+
+    private static boolean solid(ObstacleGrid grid, int i, int j, float minHeight, boolean porousSolid) {
+        if (!porousSolid) return grid.blocks(i, j, minHeight);
+        float h = grid.obstacleHeight(i, j);
+        return h > 0f && h >= minHeight;
     }
 
     /** Signed distance at subcell {@code (i, j)} in metres. */
