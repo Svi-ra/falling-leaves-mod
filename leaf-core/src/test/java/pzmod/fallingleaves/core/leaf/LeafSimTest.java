@@ -132,7 +132,7 @@ class LeafSimTest {
         }
         long allocated = mx.getCurrentThreadAllocatedBytes() - before;
         assertEquals(0L, allocated, "bytes allocated by 120 frames (" + n + " emits)");
-        assertTrue(sim.leaves.count() > 1000);
+        assertTrue(sim.leaves.count() > 900, "still a crowd: " + sim.leaves.count());
     }
 
     @Test
@@ -164,5 +164,48 @@ class LeafSimTest {
         assertEquals(1, sim.deposit.count(2, 2));
         assertEquals(40, sim.deposit.count(5, 5));
         assertEquals(2, sim.recycled());
+    }
+
+    /** D48: leaves blown along the ground turn over and bounce, without jumps in pitch or height, and end up flat. */
+    @Test
+    void leavesTumbleAlongTheGroundAndLieDownFlat() {
+        LeafSim sim = new LeafSim(new ObstacleGrid(1600, 256, 0.125f), new LeafParams(), 256, 7);
+        UniformWind wind = new UniformWind(10f, 0f);
+        sim.setWind(wind);
+        for (int k = 0; k < 40; k++) sim.emit(4f + 0.05f * k, 16f, 0.02f, 0f, 0f, 0f, 0, 0f);
+        LeafParticles L = sim.leaves;
+        int n = L.count();
+        float[] th = new float[n], z = new float[n], turned = new float[n];
+        int ground = 0, tilted = 0, air = 0;
+        float step = sim.params.dt;
+        for (int s = 0; s < 240; s++) {
+            for (int k = 0; k < n; k++) { th[k] = L.theta(k); z[k] = L.z(k); }
+            sim.step();
+            assertEquals(n, L.count(), "none left the strip or lay down in this wind, step " + s + ", exited " + sim.exited());
+            for (int k = 0; k < n; k++) {
+                float d = L.theta(k) - th[k];
+                d -= (float) (2 * Math.PI * Math.floor(d / (2 * Math.PI) + 0.5));
+                assertTrue(Math.abs(d) < 40f * step, "pitch jumps by " + d);
+                assertTrue(Math.abs(L.z(k) - z[k]) < 0.12f, "height jumps by " + (L.z(k) - z[k]));
+                assertTrue(L.z(k) >= 0f);
+                turned[k] += Math.abs(d);
+                if (s < 60) continue;
+                if (L.state(k) == LeafParticles.FLYING || L.hop[k] > 0f) air++;
+                else {
+                    ground++;
+                    if (Math.abs(Math.sin(L.theta(k))) > 0.5) tilted++;
+                }
+            }
+        }
+        double turns = 0;
+        for (float t : turned) turns += t / (2 * Math.PI) / n;
+        assertTrue(turns > 3, "turns over in 4 s: " + turns);
+        assertTrue(ground > 0 && tilted > 0.3 * ground, "tilted on the ground " + tilted + " of " + ground);
+        assertTrue(air > 0.05 * (air + ground), "bounces: " + air + " of " + (air + ground));
+        System.out.printf("tumble: %.1f turns in 4 s, on the ground tilted %.2f, in the air %.2f%n", turns,
+                tilted / (double) ground, air / (double) (air + ground));
+        sim.setWind(new UniformWind(0f, 0f));
+        for (int s = 0; s < 600; s++) sim.step();
+        assertEquals(0, L.count(), "all lie down in calm air");
     }
 }

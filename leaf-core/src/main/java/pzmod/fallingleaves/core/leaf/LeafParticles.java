@@ -32,6 +32,8 @@ public final class LeafParticles {
     final float[] dragScale;
     final float[] wet;
     final float[] still;
+    /** Height of a bounce of a ground leaf above the surface, metres (its upward speed is {@link #vz}; D48). */
+    final float[] hop;
     final byte[] state;
     final byte[] kind;
     /** Settling slides taken since the leaf last flew (D31). */
@@ -60,6 +62,7 @@ public final class LeafParticles {
         dragScale = new float[capacity];
         wet = new float[capacity];
         still = new float[capacity];
+        hop = new float[capacity];
         state = new byte[capacity];
         kind = new byte[capacity];
         hops = new byte[capacity];
@@ -112,6 +115,7 @@ public final class LeafParticles {
         dragScale[i] = dragScale[last];
         wet[i] = wet[last];
         still[i] = still[last];
+        hop[i] = hop[last];
         state[i] = state[last];
         kind[i] = kind[last];
         hops[i] = hops[last];

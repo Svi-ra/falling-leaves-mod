@@ -4,6 +4,7 @@ Player-facing notes for each upload (English, BBCode-ready). Newest first.
 
 ## Unreleased (not uploaded yet)
 
+- Leaves blown along the ground now tumble and bounce instead of sliding flat.
 - Every deciduous tree drops its own leaves: red maple (now also in red), river birch, hawthorn, dogwood, silverbell,
   yellowwood, redbud and linden.
 - New icons for the mod and the sack of leaves.

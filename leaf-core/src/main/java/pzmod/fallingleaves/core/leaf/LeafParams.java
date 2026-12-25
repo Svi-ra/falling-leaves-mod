@@ -91,6 +91,21 @@ public final class LeafParams {
     /** Upward speed of a hop, m/s (× 0.5..1.5). */
     public float liftKick = 1.0f;
 
+    // --- tumbling along the ground (D48) ---
+    /** Half the side of the leaf plate, metres: a leaf standing on its edge has its centre this high. */
+    public float leafHalf = 0.1f;
+    /** A leaf moving along the ground faster than this turns over its leading edge, m/s; slower it falls flat. */
+    public float rollStart = 0.25f;
+    /** Fastest turning over on the ground, rad/s (rolling without slip: π turns per plate length would blur). */
+    public float rollMax = 20f;
+    /** Ground leaves faster than hopStart m/s bounce, hopRate times per second and m/s above it (at most 1.5 m/s counts; wet: hardly). */
+    public float hopStart = 0.8f;
+    public float hopRate = 1.5f;
+    /** Upward speed of such a bounce, m/s (× 0.5..1.5). */
+    public float hopKick = 0.9f;
+    /** Fall of a bouncing leaf, m/s²: the air carries it, so less than {@link #gravity}. */
+    public float hopGravity = 5f;
+
     // --- deposit ---
     /** Thickness one leaf adds to its subcell, metres (0.003 m² leaf, ~3 mm loose, over 0.0156 m²). */
     public float leafLayer = 0.0006f;
@@ -200,6 +215,13 @@ public final class LeafParams {
         liftKick = clamp(liftKick, 0f, 10f);
         stirGust = clamp(stirGust, 0f, 10f);
         stirRate = clamp(stirRate, 0f, 20f);
+        leafHalf = clamp(leafHalf, 0.005f, 1f);
+        rollStart = clamp(rollStart, 0.01f, 10f);
+        rollMax = clamp(rollMax, 0f, 60f);
+        hopStart = clamp(hopStart, 0f, 50f);
+        hopRate = clamp(hopRate, 0f, 20f);
+        hopKick = clamp(hopKick, 0f, 10f);
+        hopGravity = clamp(hopGravity, 0.5f, 50f);
         leafLayer = clamp(leafLayer, 1e-5f, 0.05f);
         reposeDeg = clamp(reposeDeg, 5f, 80f);
         cliffHeight = clamp(cliffHeight, 0.05f, 10f);

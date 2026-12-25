@@ -563,9 +563,8 @@ public final class LeafSim {
                 L.vx[i] = vx * p.landingKeep;
                 L.vy[i] = vy * p.landingKeep;
                 L.vz[i] = 0f;
-                L.theta[i] = th > -0.5f * PI && th < 0.5f * PI ? 0f : PI;
-                L.omega[i] = 0f;
-                L.still[i] = 0f;
+                L.hop[i] = 0f;
+                L.still[i] = 0f; // pitch and spin go on: it turns over or falls flat from here (tumble)
                 L.state[i] = LeafParticles.SLIDING;
                 return true;
             }
@@ -656,12 +655,13 @@ public final class LeafSim {
             L.vx[i] = vx;
             L.vy[i] = vy;
             L.vz[i] = (p.liftKick + up) * (0.5f + nextFloat());
-            L.z[i] = z + 0.01f;
-            L.theta[i] = (nextFloat() * 2f - 1f) * PI;
-            L.omega[i] = (nextFloat() * 2f - 1f) * 6f;
+            L.z[i] = Math.max(L.z[i], z) + 0.01f;
+            L.omega[i] += (nextFloat() * 2f - 1f) * 6f;
             L.state[i] = LeafParticles.FLYING;
             return true;
         }
+        float v = (float) Math.sqrt(vx * vx + vy * vy);
+        float rise = tumble(i, vx, vy, v, wet, dt) + bounce(i, v, wet, dt);
 
         float dx = vx * dt, dy = vy * dt;
         int segs = 1 + (int) (Math.max(Math.abs(dx), Math.abs(dy)) / (0.9f * cell));
@@ -711,16 +711,16 @@ public final class LeafSim {
         L.vx[i] = vx;
         L.vy[i] = vy;
         if (falls) { // over an edge: falls from the height it had
-            L.z[i] = z;
+            L.z[i] = z + rise;
             L.vz[i] = 0f;
-            L.omega[i] = (nextFloat() * 2f - 1f) * 2f;
+            L.omega[i] += (nextFloat() * 2f - 1f) * 2f;
             L.state[i] = LeafParticles.FLYING;
             return true;
         }
-        L.z[i] = deposit.surface(ci, cj);
+        L.z[i] = deposit.surface(ci, cj) + rise;
         if (vx * vx + vy * vy < p.restSpeed * p.restSpeed) L.still[i] += dt;
         else L.still[i] = 0f;
-        if (L.still[i] >= p.restTime) {
+        if (L.still[i] >= p.restTime && rise < 0.2f * p.leafHalf) { // still and flat
             // layer growth (D31): on a layer higher than a neighbour, slide down onto it instead of lying here
             int t = L.hops[i] < p.settleHops ? deposit.settleTarget(ci, cj, p.settleLeaves, p.cliffDrop) : -1;
             if (t >= 0) {
@@ -739,6 +739,60 @@ public final class LeafSim {
             L.still[i] = 0f;
         }
         return true;
+    }
+
+    /**
+     * Pitch of ground leaf {@code i} moving at {@code (vx, vy)}, speed {@code v} (D48). Moving, it turns over its
+     * leading edge as a rolling plate does — half a turn per plate length, up to {@code rollMax}; quick on edge,
+     * lingering when flat — and its flutter plane swings into the direction of travel. Slow, it falls flat on the
+     * nearer side. Returns how far its centre is above the surface: a plate on edge stands half its side high.
+     */
+    private float tumble(int i, float vx, float vy, float v, float wet, float dt) {
+        LeafParticles L = leaves;
+        LeafParams p = params;
+        float th = L.theta[i], om = L.omega[i];
+        float s = (float) Math.sin(th);
+        if (v > p.rollStart && p.rollMax > 0f) {
+            float d = (float) (Math.atan2(vy, vx) - L.phi[i]);
+            d -= TWO_PI * (float) Math.floor(d / TWO_PI + 0.5f); // to [-π, π]
+            boolean ahead = Math.abs(d) <= 0.5f * PI;
+            if (!ahead) d -= Math.copySign(PI, d); // the plane has no front: swing to the nearer end
+            float turn = 6f * dt;
+            L.phi[i] += Math.max(-turn, Math.min(turn, d));
+            float rate = v / (2f * p.leafHalf / PI + v / p.rollMax);
+            rate *= (0.6f + 0.8f * Math.abs(s)) * (0.4f + 0.6f * L.dragScale[i]) * (1f - 0.5f * wet);
+            om += ((ahead ? -rate : rate) - om) * Math.min(1f, 20f * dt);
+        } else {
+            om = (om - 120f * s * (float) Math.cos(th) * dt) / (1f + 12f * dt);
+        }
+        th += om * dt;
+        if (th > PI) th -= TWO_PI;
+        else if (th < -PI) th += TWO_PI;
+        L.theta[i] = th;
+        L.omega[i] = om;
+        return p.leafHalf * Math.abs((float) Math.sin(th));
+    }
+
+    /**
+     * Bounces of ground leaf {@code i} at speed {@code v} (D48): height above the surface, 0 on it. Only what is seen
+     * bounces; the leaf stays a ground leaf, so curbs, banks and friction hold it as they hold a sliding one.
+     */
+    private float bounce(int i, float v, float wet, float dt) {
+        LeafParticles L = leaves;
+        LeafParams p = params;
+        float h = L.hop[i];
+        if (h <= 0f) {
+            if (v <= p.hopStart || nextFloat() >= p.hopRate * Math.min(v - p.hopStart, 1.5f) * (1f - 0.9f * wet) * dt) return 0f;
+            L.vz[i] = p.hopKick * (0.5f + nextFloat());
+        }
+        h += L.vz[i] * dt;
+        L.vz[i] -= p.hopGravity * dt;
+        if (h <= 0f) {
+            h = 0f;
+            L.vz[i] = 0f;
+        }
+        L.hop[i] = h;
+        return h;
     }
 
     /**
@@ -992,6 +1046,7 @@ public final class LeafSim {
         L.dragScale[i] = 0.8f + 0.4f * nextFloat();
         L.wet[i] = wet < 0f ? 0f : (wet > 1f ? 1f : wet);
         L.still[i] = 0f;
+        L.hop[i] = 0f;
         L.state[i] = state;
         L.kind[i] = (byte) kind;
         L.hops[i] = 0;
