@@ -16,11 +16,13 @@ public final class VehicleWake implements WindSampler {
     /** Share of the body's speed the air next to it takes on, along the motion and outwards. */
     private static final float CARRY = 0.7f, PUSH = 0.6f;
     /** Reach of the bow push ahead of the body and beside it, metres. */
-    private static final float AHEAD = 1.5f, BESIDE = 0.7f;
+    private static final float AHEAD = 1.5f, BESIDE = 1.1f;
     /** The trail widens by this per metre behind the body. */
-    private static final float SPREAD = 0.15f;
+    private static final float SPREAD = 0.12f;
     /** Full strength up to here, none from {@link #TOP}, metres above the floor. */
-    private static final float FULL = 1.2f, TOP = 2.6f;
+    private static final float FULL = 1.4f, TOP = 3f;
+    /** Upward flow in the tail as a share of the body's speed: the air closing in behind the body rolls up (D42). */
+    private static final float RISE = 0.45f;
 
     private final float[] cx = new float[MAX], cy = new float[MAX], dx = new float[MAX], dy = new float[MAX];
     private final float[] speed = new float[MAX], halfL = new float[MAX], halfW = new float[MAX], trail = new float[MAX];
@@ -52,13 +54,35 @@ public final class VehicleWake implements WindSampler {
         speed[k] = v = Math.min(v, MAX_SPEED);
         halfL[k] = halfLength;
         halfW[k] = halfWidth;
-        trail[k] = 2f + 0.35f * v;
+        trail[k] = 3f + 0.6f * v;
         float r = halfLength + trail[k] + halfWidth + BESIDE + SPREAD * trail[k];
         minX = Math.min(minX, x - r);
         maxX = Math.max(maxX, x + r);
         minY = Math.min(minY, y - r);
         maxY = Math.max(maxY, y + r);
         return true;
+    }
+
+    /**
+     * The rising air of the tails: strongest just behind the body, gone at the end of the trail and at its sides, in
+     * uneven billows, so the leaves come up in clouds and not as a sheet.
+     */
+    @Override
+    public float lift(float x, float y, float z) {
+        if (z >= TOP || x < minX || x > maxX || y < minY || y > maxY) return 0f;
+        float up = 0f;
+        for (int k = 0; k < count; k++) {
+            float rx = x - cx[k], ry = y - cy[k];
+            float along = rx * dx[k] + ry * dy[k], behind = -halfL[k] - along;
+            if (behind <= -halfL[k] || behind >= trail[k]) continue; // from the middle of the body to the trail's end
+            float n = (ry * dx[k] - rx * dy[k]) / (halfW[k] + BESIDE + SPREAD * Math.max(0f, behind));
+            if (n <= -1f || n >= 1f) continue;
+            float a = behind < 0f ? 1f + behind / halfL[k] : 1f - behind / trail[k];
+            up = Math.max(up, RISE * speed[k] * a * (1f - n * n));
+        }
+        if (up <= 0f) return 0f;
+        float billow = 0.75f + 0.25f * (float) (Math.sin(1.9 * x + 0.7 * y) + Math.sin(2.3 * y - 1.1 * x)) * 0.5f;
+        return up * billow * (z <= FULL ? 1f : (TOP - z) / (TOP - FULL));
     }
 
     public int count() {

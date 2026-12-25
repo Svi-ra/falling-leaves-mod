@@ -81,6 +81,13 @@ public final class LeafParams {
     /** Sliding leaves hop up into the air above liftFactor × threshold, at liftRate × (excess ratio) per second. */
     public float liftFactor = 1.8f;
     public float liftRate = 0.5f;
+    /**
+     * Rising air (a vehicle's tail, D42) tears at leaves harder than its mean speed: for lifting it counts this many
+     * times on top of the horizontal wind.
+     */
+    public float stirGust = 2.5f;
+    /** Rate at which rising air takes up exposed leaves at twice their threshold speed, 1/s. */
+    public float stirRate = 3f;
     /** Upward speed of a hop, m/s (× 0.5..1.5). */
     public float liftKick = 1.0f;
 
@@ -191,6 +198,8 @@ public final class LeafParams {
         liftFactor = clamp(liftFactor, 1f, 10f);
         liftRate = clamp(liftRate, 0f, 20f);
         liftKick = clamp(liftKick, 0f, 10f);
+        stirGust = clamp(stirGust, 0f, 10f);
+        stirRate = clamp(stirRate, 0f, 20f);
         leafLayer = clamp(leafLayer, 1e-5f, 0.05f);
         reposeDeg = clamp(reposeDeg, 5f, 80f);
         cliffHeight = clamp(cliffHeight, 0.05f, 10f);

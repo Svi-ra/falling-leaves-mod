@@ -27,7 +27,7 @@ class VehicleWakeTest {
         assertTrue(w[0] > 0.5f, "outwards at +x: " + w[0]);
         k.sample(9f, 20f, 0.05f, w);
         assertTrue(w[0] < -0.5f, "outwards at -x: " + w[0]);
-        float[][] outside = {{10f, 24f, 0f}, {10f, 11f, 0f}, {13f, 20f, 0f}, {10f, 20f, 3f}};
+        float[][] outside = {{10f, 24f, 0f}, {10f, 6f, 0f}, {13f, 20f, 0f}, {10f, 20f, 3.1f}};
         for (float[] p : outside) {
             k.sample(p[0], p[1], p[2], w);
             assertEquals(0f, Math.abs(w[0]) + Math.abs(w[1]), "still air at " + p[0] + "," + p[1] + "," + p[2]);
@@ -55,6 +55,61 @@ class VehicleWakeTest {
         assertTrue(sim.released() > 100, "lifted " + sim.released());
         assertEquals(laid, sim.deposit.total() + sim.leaves.count() + sim.exited(), "every leaf accounted for");
         for (int i = 0; i < 256; i++) assertTrue(sim.deposit.count(i, 8) >= 1, "7 m from the road nothing moves");
+    }
+
+    /** What one pass of a car over a leafy road does. */
+    private record Pass(float liftedShare, float meanTop, int mostInAir, float secondsAfter) {}
+
+    private static ObstacleGrid street() {
+        ObstacleGrid g = new ObstacleGrid(384, 128, 0.125f);
+        g.fillRect(0, 0, 48, 16, 0f, 1f, ObstacleGrid.SURFACE_ASPHALT);
+        return g;
+    }
+
+    private static Pass drive(float kmh, float wet) {
+        LeafSim sim = new LeafSim(street(), new LeafParams(), 3000, 5); // 48 × 16 m
+        sim.setWetness(wet);
+        long lane = 0;
+        for (int j = 0; j < 128; j++)
+            for (int i = 0; i < 384; i += 2) {
+                sim.deposit.add(i, j, 0, wet);
+                if (j >= 56 && j < 72) lane++; // the 2 m the car drives over
+            }
+        VehicleWake k = new VehicleWake();
+        float v = kmh / 3.6f, dt = 1f / 60f, passed = 0f, after = 0f;
+        int most = 0;
+        double tops = 0;
+        for (float x = -4f; passed < 6f; x += v * dt) {
+            k.begin(CALM);
+            if (x < 52f) k.add(x, 8f, v, 0f, 2.2f, 0.9f);
+            else passed += dt;
+            sim.setWind(k);
+            sim.update(dt);
+            int air = 0;
+            float high = 0f;
+            for (int q = 0; q < sim.leaves.count(); q++)
+                if (sim.leaves.z(q) > 0.15f) {
+                    air++;
+                    high += sim.leaves.z(q);
+                }
+            if (air > most) {
+                most = air;
+                tops = high / air;
+            }
+            if (passed > 0f && air > 0) after = passed;
+        }
+        return new Pass(sim.released() / (float) lane, (float) tops, most, after);
+    }
+
+    @Test
+    void aCarAtTownSpeedRaisesACloudOfLeaves() {
+        for (float kmh : new float[] {30, 40}) {
+            Pass p = drive(kmh, 0f);
+            assertTrue(p.liftedShare > 0.4f, kmh + " km/h lifts much of the lane: " + p);
+            assertTrue(p.meanTop > 0.5f, kmh + " km/h: the leaves rise: " + p);
+            assertTrue(drive(kmh, 1f).liftedShare < 0.5f * p.liftedShare, kmh + " km/h: wet leaves mostly stick");
+        }
+        assertTrue(drive(10, 0f).liftedShare < 0.02f, "a crawling car leaves them alone");
     }
 
     /** The linear max filter of the shelter heights against brute force. */

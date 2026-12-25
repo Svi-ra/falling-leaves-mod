@@ -7,7 +7,7 @@ Player-facing notes for each upload (English, BBCode-ready). Newest first.
 - Fixed leaves shaking against the ground while you or the camera move.
 - Leaves get wet and dry gradually over game hours.
 - Leaves on the ground lie still until the wind is strong enough (about 25 km/h).
-- Passing cars whirl dry leaves up off the road.
+- Passing cars raise clouds of dry leaves off the road, clearly visible from about 30 km/h. Wet leaves mostly stick.
 - Walking on a thick layer of fallen leaves now rustles, for players and zombies.
 - Rake leaves: with a leaf rake or a rake in your inventory, right-click the ground where leaves lie and pick
   "Rake Leaves". Choose the area to rake (1x1, 3x3 or 5x5, R to change), then the tile for the pile. The leaves

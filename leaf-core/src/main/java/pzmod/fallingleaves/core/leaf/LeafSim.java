@@ -439,7 +439,8 @@ public final class LeafSim {
         float t1x = cp * ct, t1y = sp * ct, t1z = st;
         float t2x = -sp, t2y = cp;
         float nx = -st * cp, ny = -st * sp, nz = ct;
-        float rx = L.vx[i] - wx, ry = L.vy[i] - wy, rz = L.vz[i];
+        float up = wind.lift(x, y, z);
+        float rx = L.vx[i] - wx, ry = L.vy[i] - wy, rz = L.vz[i] - up;
         float a1 = rx * t1x + ry * t1y + rz * t1z;
         float a2 = rx * t2x + ry * t2y;
         float an = rx * nx + ry * ny + rz * nz;
@@ -470,7 +471,7 @@ public final class LeafSim {
         a2 *= tg;
         float vx = wx + an * nx + a1 * t1x + a2 * t2x;
         float vy = wy + an * ny + a1 * t1y + a2 * t2y;
-        float vz = an * nz + a1 * t1z - p.gravity * dt;
+        float vz = up + an * nz + a1 * t1z - p.gravity * dt;
 
         // move with collisions, sub-stepped so a step never skips a subcell
         float dx = vx * dt, dy = vy * dt, dz = vz * dt;
@@ -615,10 +616,13 @@ public final class LeafSim {
         // strong wind: hop back into the air
         float ws = (float) Math.sqrt(wx * wx + wy * wy);
         float lift = p.liftFactor * thresholdSpeed(mu, wet) * shelterGrip(ci, cj);
-        if (ws > lift && nextFloat() < p.liftRate * (ws / lift - 1f) * dt) {
+        float up = wind.lift(x, y, z + p.surfaceProbe);
+        float stir = up > 0f ? (ws + p.stirGust * up) * p.liftFactor / lift - 1f : 0f; // excess over the threshold
+        if (ws > lift && nextFloat() < p.liftRate * (ws / lift - 1f) * dt
+                || stir > 0f && nextFloat() < 4f * p.stirRate * stir * dt) {
             L.vx[i] = vx;
             L.vy[i] = vy;
-            L.vz[i] = p.liftKick * (0.5f + nextFloat());
+            L.vz[i] = (p.liftKick + up) * (0.5f + nextFloat());
             L.z[i] = z + 0.01f;
             L.theta[i] = (nextFloat() * 2f - 1f) * PI;
             L.omega[i] = (nextFloat() * 2f - 1f) * 6f;
@@ -756,6 +760,11 @@ public final class LeafSim {
                         float ws = (float) Math.sqrt(w[0] * w[0] + w[1] * w[1]);
                         float wet = d.wetness(i, j);
                         float thr = thresholdSpeed(frictionAt(i, j), wet) * shelterGrip(i, j);
+                        float up = wind.lift(cx, cy, s + p.surfaceProbe);
+                        if (up > 0f && ws + p.stirGust * up > thr) {
+                            stir(i, j, c, wet, (ws + p.stirGust * up) / thr - 1f, up, ddt);
+                            continue;
+                        }
                         if (ws <= thr) {
                             creep(i, j, c, s, ws, thr, ddt);
                             continue;
@@ -779,6 +788,29 @@ public final class LeafSim {
                         released += n;
                     }
             }
+    }
+
+    /**
+     * Rising air (a vehicle's tail, D42) takes leaves of subcell {@code (i, j)} straight up into the air: {@code excess}
+     * is how far it beats their threshold, {@code up} its speed. {@code w} holds the horizontal wind there.
+     */
+    private void stir(int i, int j, int c, float wet, float excess, float up, float ddt) {
+        LeafParams p = params;
+        float expected = p.stirRate * Math.min(c, p.exposedLeaves) * Math.min(excess, 2f) * ddt;
+        int n = Math.min(Math.min((int) (expected + nextFloat()), c), Math.min(p.maxReleasePerCell, leaves.free()));
+        if (n <= 0) return;
+        float wx = w[0], wy = w[1];
+        int kind = deposit.colour(i, j);
+        deposit.remove(i, j, n);
+        float z = deposit.surface(i, j) + 0.01f;
+        for (int k = 0; k < n; k++) {
+            float px = originX + (i + 0.05f + 0.9f * nextFloat()) * cell, py = originY + (j + 0.05f + 0.9f * nextFloat()) * cell;
+            float share = 0.2f + 0.4f * nextFloat();
+            int q = spawn(px, py, z, wx * share, wy * share, (p.liftKick + up) * (0.5f + nextFloat()), kind, wet, LeafParticles.FLYING);
+            leaves.theta[q] = (nextFloat() * 2f - 1f) * PI;
+            leaves.omega[q] = (nextFloat() * 2f - 1f) * 6f;
+        }
+        released += n;
     }
 
     /**
