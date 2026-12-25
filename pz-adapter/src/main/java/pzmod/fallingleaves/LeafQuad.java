@@ -103,6 +103,18 @@ final class LeafQuad {
         return base - DEPTH_PER_M * (x + y) - DEPTH_PER_LEVEL * (z / LEVEL_M);
     }
 
+    /**
+     * Where the ground really lands for the game's sub-pixel camera correction {@code fix} (screen pixels) at
+     * {@code zoom}: zoomed in, chunk textures are drawn magnified a whole number of times with the nearest texel
+     * (FBORenderChunk.java:215), so on screen they move by whole pixels; otherwise they are filtered and follow the
+     * fraction (D41).
+     */
+    static float groundShift(float fix, float zoom) {
+        float scale = 1f / zoom;
+        boolean whole = zoom <= 1f && Math.abs(scale - Math.round(scale)) < 1e-3f;
+        return whole ? (float) Math.floor(fix + 0.5f) : fix;
+    }
+
     /** Screen x of a world point (z metres), world pixels minus the camera offset. */
     static float screenX(float x, float y, float offX) {
         return (x - y) * 64f - offX;

@@ -4,6 +4,7 @@ Player-facing notes for each upload (English, BBCode-ready). Newest first.
 
 ## Unreleased (not uploaded yet)
 
+- Fixed leaves shaking against the ground while you or the camera move.
 - Leaves get wet and dry gradually over game hours.
 - Leaves on the ground lie still until the wind is strong enough (about 25 km/h).
 - Passing cars whirl dry leaves up off the road.

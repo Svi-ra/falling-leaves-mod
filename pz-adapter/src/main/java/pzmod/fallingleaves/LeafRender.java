@@ -17,6 +17,7 @@ import zombie.iso.IsoCell;
 import zombie.iso.IsoDepthHelper;
 import zombie.iso.IsoGridSquare;
 import zombie.iso.IsoWorld;
+import zombie.iso.PlayerCamera;
 import zombie.iso.fboRenderChunk.FBORenderSnow;
 import pzmod.fallingleaves.core.deposit.DepositGrid;
 import pzmod.fallingleaves.core.leaf.LeafParticles;
@@ -71,6 +72,10 @@ final class LeafRender {
     /** Lua toggles and tuning (FallingLeaves_render, _leafSize, _depthBias, _lyingLeaves, _carpets). */
     static volatile boolean enabled = true;
     static volatile boolean lying = true;
+    /** Follow the ground's sub-pixel camera correction (D41); off only to compare. */
+    static volatile boolean cameraFix = true;
+    /** The correction of the last frame, screen pixels. */
+    static volatile float fixX, fixY;
     /** Lying leaves on flat roofs (mod option); off = they are simulated but not drawn. */
     static volatile boolean roofs = true;
     /** Thick layers and raked piles as a mesh (D34; Lua FallingLeaves_pileMesh). */
@@ -230,7 +235,16 @@ final class LeafRender {
         }
         now = (System.nanoTime() - T0) / 1e9f;
 
+        // the camera offset is whole pixels; the ground's chunk textures get this sub-pixel correction on top, in
+        // screen pixels (FBORenderChunk.java:207), and so must whatever lies on them, or it shakes (D41)
+        PlayerCamera camera = IsoCamera.cameras[playerIndex];
+        fixX = LeafQuad.groundShift(camera.fixJigglyModelsX, zoom);
+        fixY = LeafQuad.groundShift(camera.fixJigglyModelsY, zoom);
         float offX = fs.offX, offY = fs.offY;
+        if (cameraFix) {
+            offX -= fixX * zoom;
+            offY -= fixY * zoom;
+        }
         int camX = (int) Math.floor(fs.camCharacterX), camY = (int) Math.floor(fs.camCharacterY);
         // one helper call per frame; the rest is linear (LeafQuad.depthAt)
         depthBase = IsoDepthHelper.getSquareDepthData(camX, camY, camX, camY, 0f).depthStart

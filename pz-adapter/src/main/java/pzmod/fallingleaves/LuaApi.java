@@ -49,6 +49,7 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_stress(n)                -> keep n leaves in the air around player 1 (benchmark; 0 = off)
  *   FallingLeaves_lod(bool)                -> level of detail by zoom: off-screen trees and leaves over the cap land directly (default on)
  *   FallingLeaves_wake(bool)               -> moving vehicles drag air and leaves along (default on)
+ *   FallingLeaves_cameraFix(bool)          -> leaves follow the ground's sub-pixel correction (default on; D41)
  *   FallingLeaves_perf()                   -> main-thread ms, avg and max over 60 frames, wind step, longest refresh
  * </pre>
  * Lua needs the parentheses: {@code FallingLeaves_status} alone is a syntax error in the console.
@@ -376,6 +377,12 @@ public final class LuaApi {
     public static String wake(boolean on) {
         Region.wakeOn = on;
         return "vehicle wakes " + (on ? "on" : "off");
+    }
+
+    @LuaMethod(name = "FallingLeaves_cameraFix", global = true)
+    public static String cameraFix(boolean on) {
+        LeafRender.cameraFix = on;
+        return "camera fix " + (on ? "on" : "off") + String.format(java.util.Locale.ROOT, " %.3f %.3f px", LeafRender.fixX, LeafRender.fixY);
     }
 
     @LuaMethod(name = "FallingLeaves_perf", global = true)

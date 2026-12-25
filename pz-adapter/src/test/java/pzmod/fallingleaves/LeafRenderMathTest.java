@@ -141,4 +141,18 @@ class LeafRenderMathTest {
             assertEquals(Math.cos(a), LeafQuad.cos(a), 0.002, "cos " + a);
         }
     }
+
+    /** D41: corrections and ground steps measured in game at zoom 0.25, nine frames of walking. */
+    @Test
+    void groundMovesByWholePixelsWhenZoomedIn() {
+        float[] fix = {1.495f, 0.745f, -0.005f, -0.755f, -1.505f, 1.745f, 0.995f, 0.245f, -0.505f, -1.255f};
+        int[] ground = {-4, -5, -5, -5, -4, -5, -5, -5, -4};
+        int[] cameraSteps = {1, 1, 1, 1, 2, 1, 1, 1, 1}; // whole-pixel camera offset, 4 screen pixels each
+        for (int k = 0; k < ground.length; k++) {
+            float step = LeafQuad.groundShift(fix[k + 1], 0.25f) - LeafQuad.groundShift(fix[k], 0.25f) - 4 * cameraSteps[k];
+            assertEquals(ground[k], step, 1e-4f, "frame " + k);
+        }
+        assertEquals(0.3f, LeafQuad.groundShift(0.3f, 0.75f), "filtered zoom");
+        assertEquals(0.3f, LeafQuad.groundShift(0.3f, 2f), "zoomed out");
+    }
 }
