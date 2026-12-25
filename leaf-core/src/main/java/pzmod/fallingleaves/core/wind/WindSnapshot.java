@@ -67,12 +67,11 @@ public final class WindSnapshot implements WindSampler {
      */
     @Override
     public void sample(float x, float y, float z, float[] out) {
-        float g = Gusts.factor(x, y, time, bgX, bgY, gustAmplitude, gustLength, seed);
-        float freeX = bgX * g, freeY = bgY * g;
         float gx = (x - originX) / cell - 0.5f, gy = (y - originY) / cell - 0.5f;
         if (gx < -0.5f || gy < -0.5f || gx > nx - 0.5f || gy > ny - 0.5f) {
-            out[0] = freeX;
-            out[1] = freeY;
+            float g = Gusts.factor(x, y, time, bgX, bgY, gustAmplitude, gustLength, seed);
+            out[0] = bgX * g;
+            out[1] = bgY * g;
             return;
         }
         if (gx < 0f) gx = 0f; else if (gx > nx - 1) gx = nx - 1;
@@ -83,7 +82,14 @@ public final class WindSnapshot implements WindSampler {
         float fieldX = lerp2(cu, k, tx, ty), fieldY = lerp2(cv, k, tx, ty);
         float h = Math.max(lerp2(shelter, k, tx, ty), 0.5f);
         float t = (z / h - WAKE_TOP) / (FREE_FROM - WAKE_TOP);
-        t = t <= 0f ? 0f : (t >= 1f ? 1f : t);
+        if (t <= 0f) { // near the ground the free stream has no part: its gust noise is most of the cost (D43)
+            out[0] = fieldX;
+            out[1] = fieldY;
+            return;
+        }
+        float g = Gusts.factor(x, y, time, bgX, bgY, gustAmplitude, gustLength, seed);
+        float freeX = bgX * g, freeY = bgY * g;
+        if (t > 1f) t = 1f;
         float blend = t * t * (3f - 2f * t);
         out[0] = fieldX + (freeX - fieldX) * blend;
         out[1] = fieldY + (freeY - fieldY) * blend;

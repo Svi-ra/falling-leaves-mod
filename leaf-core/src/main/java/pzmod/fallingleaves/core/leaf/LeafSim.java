@@ -54,6 +54,10 @@ public final class LeafSim {
     private float wetTarget;
     private float accumulator;
     private float depositClock;
+    /** The deposit pass under way (D43): next tile, tiles with leaves at its start and how many of them are done. */
+    private int passTile;
+    private int passOccupied;
+    private int passDone;
     private float time;
     private int rng;
     private int variantSeq;
@@ -378,6 +382,7 @@ public final class LeafSim {
         deposit.clear();
         emitted = exited = released = rotted = crept = 0;
         accumulator = depositClock = 0f;
+        passTile = 0;
     }
 
     /** Advances by a frame of {@code frameDt} seconds in fixed steps (at most {@code maxSubsteps}; the rest is dropped). */
@@ -412,10 +417,9 @@ public final class LeafSim {
         }
         float ddt = 1f / params.depositHz;
         depositClock += dt;
-        if (depositClock >= ddt) {
-            depositClock -= ddt;
-            depositPass(ddt);
-        }
+        boolean last = depositClock >= ddt;
+        depositPass(ddt, last ? 1f : depositClock / ddt);
+        if (last) depositClock -= ddt;
     }
 
     // ------------------------------------------------------------------------------------------------ flight
@@ -733,61 +737,92 @@ public final class LeafSim {
 
     // ------------------------------------------------------------------------------------------------ deposit pass
 
-    private void depositPass(float ddt) {
+    /**
+     * The share of the pass due by {@code part} (0..1] of its period: every tile once per {@code ddt}, in as many
+     * slices as there are steps in it, each with about the same number of leafy tiles (D43: the whole pass in one
+     * step took up to 30 ms).
+     */
+    private void depositPass(float ddt, float part) {
         LeafParams p = params;
-        creepBudget = leaves.free() / 8; // creep never takes the pool from falling leaves
-        deposit.relax((float) Math.tan(Math.toRadians(p.reposeDeg)), p.cliffHeight, spillHandler);
-        deposit.relaxWetness(wetTarget, ddt / p.wettingTime, ddt / p.dryingTime);
-        remobilize(ddt);
+        DepositGrid d = deposit;
+        if (passTile == 0) {
+            passOccupied = d.occupiedTiles();
+            passDone = 0;
+            creepBudget = leaves.free() / 8; // creep never takes the pool from falling leaves
+        }
+        int from = passTile, to = d.tiles();
+        if (part < 1f) {
+            int due = (int) Math.ceil(part * passOccupied);
+            to = from;
+            while (to < d.tiles() && passDone < due) if (d.tileCount(to++) != 0) passDone++;
+        }
+        if (to > from) {
+            d.relax((float) Math.tan(Math.toRadians(p.reposeDeg)), p.cliffHeight, spillHandler, from, to);
+            d.relaxWetness(wetTarget, ddt / p.wettingTime, ddt / p.dryingTime, from, to);
+            remobilize(ddt, from, to);
+        }
+        passTile = part < 1f ? to : 0;
+    }
+
+    /** No leaf creeps or lifts in a wind slower than this, m/s, whatever it lies on, dry and in the open. */
+    private float calmBelow() {
+        LeafParams p = params;
+        float mu = Math.min(p.muLeaves, p.muReference);
+        for (float m : p.muSurface) mu = Math.min(mu, m);
+        return Math.min(1f, p.creepStart) * thresholdSpeed(mu, 0f);
     }
 
     /** Lifts leaves off subcells where the surface wind beats the threshold, as sliding leaves. */
-    private void remobilize(float ddt) {
+    private void remobilize(float ddt, int t0, int t1) {
         LeafParams p = params;
         DepositGrid d = deposit;
-        for (int ty = 0; ty < d.tilesY; ty++)
-            for (int tx = 0; tx < d.tilesX; tx++) {
-                if (d.tileCount(tx, ty) == 0) continue;
-                int i0 = tx * DepositGrid.TILE, j0 = ty * DepositGrid.TILE;
-                int i1 = Math.min(i0 + DepositGrid.TILE, d.width), j1 = Math.min(j0 + DepositGrid.TILE, d.height);
-                for (int j = j0; j < j1; j++)
-                    for (int i = i0; i < i1; i++) {
-                        int c = d.count(i, j);
-                        if (c == 0) continue;
-                        float s = d.surface(i, j);
-                        float cx = originX + (i + 0.5f) * cell, cy = originY + (j + 0.5f) * cell;
-                        wind.sample(cx, cy, s + p.surfaceProbe, w);
-                        float ws = (float) Math.sqrt(w[0] * w[0] + w[1] * w[1]);
-                        float wet = d.wetness(i, j);
-                        float thr = thresholdSpeed(frictionAt(i, j), wet) * shelterGrip(i, j);
-                        float up = wind.lift(cx, cy, s + p.surfaceProbe);
-                        if (up > 0f && ws + p.stirGust * up > thr) {
-                            stir(i, j, c, wet, (ws + p.stirGust * up) / thr - 1f, up, ddt);
-                            continue;
-                        }
-                        if (ws <= thr) {
-                            creep(i, j, c, s, ws, thr, ddt);
-                            continue;
-                        }
-                        if (leaves.free() == 0) continue; // creep above still runs with a full pool
-                        // the leaf must be able to move downwind: not against a wall or a higher step
-                        int di = Math.round(w[0] / ws), dj = Math.round(w[1] / ws);
-                        int ni = i + di, nj = j + dj;
-                        if (d.inside(ni, nj) && d.surface(ni, nj) > s + p.stepUp) continue;
-                        float expected = p.remobilizeRate * Math.min(c, p.exposedLeaves) * (ws / thr - 1f) * ddt;
-                        int n = (int) (expected + nextFloat());
-                        n = Math.min(Math.min(n, c), Math.min(p.maxReleasePerCell, leaves.free()));
-                        if (n <= 0) continue;
-                        int kind = d.colour(i, j);
-                        d.remove(i, j, n);
-                        float z = d.surface(i, j);
-                        for (int k = 0; k < n; k++) {
-                            float px = cx + (nextFloat() - 0.5f) * 0.9f * cell, py = cy + (nextFloat() - 0.5f) * 0.9f * cell;
-                            spawn(px, py, z, 0f, 0f, 0f, kind, wet, LeafParticles.SLIDING);
-                        }
-                        released += n;
+        float calm = calmBelow(), calm2 = calm * calm;
+        boolean eddies = p.eddyRate > 0f && ambientWind > p.dryThreshold * p.eddyStart;
+        for (int t = t0; t < t1; t++) {
+            if (d.tileCount(t) == 0) continue;
+            int tx = t % d.tilesX, ty = t / d.tilesX;
+            int i0 = tx * DepositGrid.TILE, j0 = ty * DepositGrid.TILE;
+            int i1 = Math.min(i0 + DepositGrid.TILE, d.width), j1 = Math.min(j0 + DepositGrid.TILE, d.height);
+            for (int j = j0; j < j1; j++)
+                for (int i = i0; i < i1; i++) {
+                    int c = d.count(i, j);
+                    if (c == 0) continue;
+                    float s = d.surface(i, j);
+                    float cx = originX + (i + 0.5f) * cell, cy = originY + (j + 0.5f) * cell;
+                    wind.sample(cx, cy, s + p.surfaceProbe, w);
+                    float ws2 = w[0] * w[0] + w[1] * w[1];
+                    float up = wind.lift(cx, cy, s + p.surfaceProbe);
+                    if (ws2 < calm2 && up <= 0f && !eddies) continue; // nothing below could move it
+                    float ws = (float) Math.sqrt(ws2);
+                    float wet = d.wetness(i, j);
+                    float thr = thresholdSpeed(frictionAt(i, j), wet) * shelterGrip(i, j);
+                    if (up > 0f && ws + p.stirGust * up > thr) {
+                        stir(i, j, c, wet, (ws + p.stirGust * up) / thr - 1f, up, ddt);
+                        continue;
                     }
-            }
+                    if (ws <= thr) {
+                        creep(i, j, c, s, ws, thr, ddt);
+                        continue;
+                    }
+                    if (leaves.free() == 0) continue; // creep above still runs with a full pool
+                    // the leaf must be able to move downwind: not against a wall or a higher step
+                    int di = Math.round(w[0] / ws), dj = Math.round(w[1] / ws);
+                    int ni = i + di, nj = j + dj;
+                    if (d.inside(ni, nj) && d.surface(ni, nj) > s + p.stepUp) continue;
+                    float expected = p.remobilizeRate * Math.min(c, p.exposedLeaves) * (ws / thr - 1f) * ddt;
+                    int n = (int) (expected + nextFloat());
+                    n = Math.min(Math.min(n, c), Math.min(p.maxReleasePerCell, leaves.free()));
+                    if (n <= 0) continue;
+                    int kind = d.colour(i, j);
+                    d.remove(i, j, n);
+                    float z = d.surface(i, j);
+                    for (int k = 0; k < n; k++) {
+                        float px = cx + (nextFloat() - 0.5f) * 0.9f * cell, py = cy + (nextFloat() - 0.5f) * 0.9f * cell;
+                        spawn(px, py, z, 0f, 0f, 0f, kind, wet, LeafParticles.SLIDING);
+                    }
+                    released += n;
+                }
+        }
     }
 
     /**

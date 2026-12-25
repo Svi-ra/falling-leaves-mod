@@ -151,4 +151,33 @@ class DepositGridTest {
         dry.age(0f, 3f, 0f);
         assertEquals(st, dry.tileStamp(0, 0), "nothing changed: same stamp");
     }
+
+    /** D43: tiles at rest are skipped, yet whatever changes, the piles end up as settled as with a full pass. */
+    @Test
+    void skippingTilesAtRestLeavesNoSteepSlope() {
+        int n = 48;
+        float cell = 0.125f, layer = 0.01f, slope = 0.5f;
+        DepositGrid d = new DepositGrid(n, n, cell, layer, 3);
+        java.util.Random r = new java.util.Random(11);
+        for (int round = 0; round < 60; round++) {
+            int i = r.nextInt(n), j = r.nextInt(n);
+            if (round % 3 == 2) d.remove(i, j, 200);
+            else for (int k = 0; k < 120; k++) d.add(i, j, 0, 0f);
+            if (round % 20 == 19) d.shift(8, 0);
+            long before = d.total();
+            for (int pass = 0; pass < 400; pass++) d.relax(slope, 1f, (a, b, c, e, m) -> 0);
+            org.junit.jupiter.api.Assertions.assertEquals(before, d.total());
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++) {
+                    if (d.count(x, y) == 0) continue;
+                    for (int dy = -1; dy <= 1; dy++)
+                        for (int dx = -1; dx <= 1; dx++) {
+                            if ((dx | dy) == 0 || !d.inside(x + dx, y + dy)) continue;
+                            float drop = d.surface(x, y) - d.surface(x + dx, y + dy);
+                            float max = slope * cell * (dx != 0 && dy != 0 ? 1.41421356f : 1f);
+                            org.junit.jupiter.api.Assertions.assertTrue(drop <= max + 1e-5f, "round " + round + " at " + x + "," + y + ": " + drop);
+                        }
+                }
+        }
+    }
 }

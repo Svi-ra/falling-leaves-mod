@@ -36,6 +36,9 @@ public final class DepositGrid {
     private final float[] base;
     private final int[] tileCount;
     private final int[] tileStamp;
+    /** {@link #stamp} when {@link #relax} last found every slope of the tile at rest, −1 when it did not (D43). */
+    private final int[] restStamp;
+    private float restSlope = Float.NaN;
     private int stamp;
     private long total;
     private int rng;
@@ -56,6 +59,8 @@ public final class DepositGrid {
         base = new float[n];
         tileCount = new int[tilesX * tilesY];
         tileStamp = new int[tilesX * tilesY];
+        restStamp = new int[tilesX * tilesY];
+        Arrays.fill(restStamp, -1);
         rng = seed * 0x2545F491 | 1;
     }
 
@@ -169,6 +174,16 @@ public final class DepositGrid {
     /** Changes whenever the leaves (count, colour) or the floor of tile {@code (tx, ty)} change; never 0 after one. */
     public int tileStamp(int tx, int ty) { return tileStamp[tx + ty * tilesX]; }
     public long total() { return total; }
+    public int tiles() { return tileCount.length; }
+    /** Leaves in tile {@code t = tx + ty·tilesX}. */
+    public int tileCount(int t) { return tileCount[t]; }
+
+    /** Tiles with leaves. */
+    public int occupiedTiles() {
+        int n = 0;
+        for (int c : tileCount) if (c != 0) n++;
+        return n;
+    }
 
     /**
      * Lays one leaf of colour {@code kind} and wetness {@code leafWet} (0..1) into subcell {@code (i, j)}.
@@ -269,45 +284,71 @@ public final class DepositGrid {
      * handed to {@code spill} instead of jumping down. Repeated passes converge; one pass moves each subcell once.
      */
     public void relax(float maxSlope, float cliffHeight, Spill spill) {
+        relax(maxSlope, cliffHeight, spill, 0, tiles());
+    }
+
+    /**
+     * {@link #relax(float, float, Spill)} for the tiles {@code [t0, t1)} only (row-major). A tile found at rest is
+     * skipped until it or one of the 8 around it changes (D43).
+     */
+    public void relax(float maxSlope, float cliffHeight, Spill spill, int t0, int t1) {
+        if (maxSlope != restSlope) {
+            restSlope = maxSlope;
+            Arrays.fill(restStamp, -1);
+        }
         float straight = maxSlope * cell, diagonal = straight * 1.41421356f;
-        for (int ty = 0; ty < tilesY; ty++)
-            for (int tx = 0; tx < tilesX; tx++) {
-                if (tileCount[tx + ty * tilesX] == 0) continue;
-                int i0 = tx * TILE, j0 = ty * TILE;
-                int i1 = Math.min(i0 + TILE, width), j1 = Math.min(j0 + TILE, height);
-                for (int j = j0; j < j1; j++)
-                    for (int i = i0; i < i1; i++) {
-                        int k = i + j * width;
-                        int c = count[k];
-                        if (c == 0) continue;
-                        float s = base[k] + c * layer;
-                        float best = 0f;
-                        int bi = -1, bj = -1;
-                        for (int dj = -1; dj <= 1; dj++)
-                            for (int di = -1; di <= 1; di++) {
-                                if ((di | dj) == 0) continue;
-                                int ni = i + di, nj = j + dj;
-                                if (ni < 0 || nj < 0 || ni >= width || nj >= height) continue;
-                                int nk = ni + nj * width;
-                                if (base[nk] == NO_FLOOR) continue;
-                                float excess = s - (base[nk] + count[nk] * layer) - ((di & dj) != 0 ? diagonal : straight);
-                                if (excess > best) {
-                                    best = excess;
-                                    bi = ni;
-                                    bj = nj;
-                                }
+        for (int t = t0; t < t1; t++) {
+            if (tileCount[t] == 0) continue;
+            int tx = t % tilesX, ty = t / tilesX;
+            if (atRest(t, tx, ty)) continue;
+            int seen = stamp;
+            boolean rest = true;
+            int i0 = tx * TILE, j0 = ty * TILE;
+            int i1 = Math.min(i0 + TILE, width), j1 = Math.min(j0 + TILE, height);
+            for (int j = j0; j < j1; j++)
+                for (int i = i0; i < i1; i++) {
+                    int k = i + j * width;
+                    int c = count[k];
+                    if (c == 0) continue;
+                    float s = base[k] + c * layer;
+                    float best = 0f;
+                    int bi = -1, bj = -1;
+                    for (int dj = -1; dj <= 1; dj++)
+                        for (int di = -1; di <= 1; di++) {
+                            if ((di | dj) == 0) continue;
+                            int ni = i + di, nj = j + dj;
+                            if (ni < 0 || nj < 0 || ni >= width || nj >= height) continue;
+                            int nk = ni + nj * width;
+                            if (base[nk] == NO_FLOOR) continue;
+                            float excess = s - (base[nk] + count[nk] * layer) - ((di & dj) != 0 ? diagonal : straight);
+                            if (excess > best) {
+                                best = excess;
+                                bi = ni;
+                                bj = nj;
                             }
-                        if (bi < 0) continue;
-                        int n = Math.min(c, (int) Math.ceil(best / (2f * layer)));
-                        int bk = bi + bj * width;
-                        if (base[k] - base[bk] > cliffHeight) {
-                            int taken = spill.spill(i, j, bi, bj, n);
-                            if (taken > 0) remove(i, j, Math.min(taken, n));
-                        } else {
-                            move(k, i, j, bk, bi, bj, n);
                         }
+                    if (bi < 0) continue;
+                    rest = false;
+                    int n = Math.min(c, (int) Math.ceil(best / (2f * layer)));
+                    int bk = bi + bj * width;
+                    if (base[k] - base[bk] > cliffHeight) {
+                        int taken = spill.spill(i, j, bi, bj, n);
+                        if (taken > 0) remove(i, j, Math.min(taken, n));
+                    } else {
+                        move(k, i, j, bk, bi, bj, n);
                     }
-            }
+                }
+            restStamp[t] = rest ? seen : -1;
+        }
+    }
+
+    private boolean atRest(int t, int tx, int ty) {
+        int at = restStamp[t];
+        if (at < 0) return false;
+        for (int y = Math.max(0, ty - 1); y <= Math.min(tilesY - 1, ty + 1); y++)
+            for (int x = Math.max(0, tx - 1); x <= Math.min(tilesX - 1, tx + 1); x++)
+                if (tileStamp[x + y * tilesX] > at) return false;
+        return true;
     }
 
     /**
@@ -315,22 +356,27 @@ public final class DepositGrid {
      * when wetting and {@code dryRate} when drying; stochastic rounding keeps slow drying exact on average.
      */
     public void relaxWetness(float target, float wetRate, float dryRate) {
+        relaxWetness(target, wetRate, dryRate, 0, tiles());
+    }
+
+    /** {@link #relaxWetness(float, float, float)} for the tiles {@code [t0, t1)} only (row-major). */
+    public void relaxWetness(float target, float wetRate, float dryRate, int t0, int t1) {
         float t = clamp01(target) * 255f;
-        for (int ty = 0; ty < tilesY; ty++)
-            for (int tx = 0; tx < tilesX; tx++) {
-                if (tileCount[tx + ty * tilesX] == 0) continue;
-                int i0 = tx * TILE, j0 = ty * TILE;
-                int i1 = Math.min(i0 + TILE, width), j1 = Math.min(j0 + TILE, height);
-                for (int j = j0; j < j1; j++)
-                    for (int i = i0; i < i1; i++) {
-                        int k = i + j * width;
-                        if (count[k] == 0) continue;
-                        int w = wet[k] & 0xff;
-                        float d = (t - w) * (t > w ? wetRate : dryRate);
-                        int nw = w + (int) Math.floor(d + nextFloat());
-                        wet[k] = (byte) Math.max(0, Math.min(255, nw));
-                    }
-            }
+        for (int q = t0; q < t1; q++) {
+            if (tileCount[q] == 0) continue;
+            int tx = q % tilesX, ty = q / tilesX;
+            int i0 = tx * TILE, j0 = ty * TILE;
+            int i1 = Math.min(i0 + TILE, width), j1 = Math.min(j0 + TILE, height);
+            for (int j = j0; j < j1; j++)
+                for (int i = i0; i < i1; i++) {
+                    int k = i + j * width;
+                    if (count[k] == 0) continue;
+                    int w = wet[k] & 0xff;
+                    float d = (t - w) * (t > w ? wetRate : dryRate);
+                    int nw = w + (int) Math.floor(d + nextFloat());
+                    wet[k] = (byte) Math.max(0, Math.min(255, nw));
+                }
+        }
     }
 
     /**

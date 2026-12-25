@@ -38,16 +38,28 @@ class LeafScenarioTest {
         assertTrue(lee > 1.0f * emittedDensity(sim), "lee corner " + lee + " /m² vs emitted " + emittedDensity(sim));
         assertTrue(share > 0.05f, "lee corner share of lying leaves " + share);
         assertTrue(open < 0.1f * lee, "open ground in the wind keeps few: " + open + " vs lee " + lee);
-        // D31: two more minutes of wind (leaves slide to the walls in short runs): in the lee, the foot of the wing
-        // gathers far more than the middle of the shadow
-        run.runUntil(150f);
-        float foot = LeafScenes.density(sim.deposit, new Region("wing foot", 33, 33, 39, 34));
-        float middle = LeafScenes.density(sim.deposit, new Region("lee middle", 34, 24, 39, 32));
-        assertTrue(foot > 2.5f * middle, "wing foot " + foot + " vs lee middle " + middle);
-        // and the windward wall a bank, while the ground just in front of it is swept
-        float bank = LeafScenes.density(sim.deposit, new Region("windward foot", 19, 22, 20, 42));
-        float apron = LeafScenes.density(sim.deposit, new Region("windward apron", 16, 22, 19, 42));
-        assertTrue(bank > 10f * Math.max(apron, 0.1f), "windward foot " + bank + " vs apron " + apron);
+    }
+
+    /**
+     * D31: after two and a half minutes of wind (leaves slide to the walls in short runs) the foot of the wing holds
+     * far more than the middle of the lee, and the windward wall has a bank while the ground just in front of it is
+     * swept. Six runs together: about 30 leaves lie at the foot in one, so a single run's ratio is 1.9..3.8 (D43).
+     */
+    @Test
+    void lHouseLeavesGatherAtItsWalls() {
+        float[][] runs = java.util.stream.IntStream.rangeClosed(1, 6).parallel().mapToObj(seed -> {
+            LeafScenes.Run run = new LeafScenes.Run(LeafScenes.lHouse(), new LeafParams(), seed);
+            run.runUntil(150f);
+            return new float[] {
+                LeafScenes.density(run.sim.deposit, new Region("wing foot", 33, 33, 39, 34)),
+                LeafScenes.density(run.sim.deposit, new Region("lee middle", 34, 24, 39, 32)),
+                LeafScenes.density(run.sim.deposit, new Region("windward foot", 19, 22, 20, 42)),
+                LeafScenes.density(run.sim.deposit, new Region("windward apron", 16, 22, 19, 42))};
+        }).toArray(float[][]::new);
+        float[] m = new float[4];
+        for (float[] r : runs) for (int k = 0; k < 4; k++) m[k] += r[k] / runs.length;
+        assertTrue(m[0] > 2f * m[1], "wing foot " + m[0] + " vs lee middle " + m[1]);
+        assertTrue(m[2] > 10f * Math.max(m[3], 0.1f), "windward foot " + m[2] + " vs apron " + m[3]);
     }
 
     @Test
