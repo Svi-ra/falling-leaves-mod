@@ -36,6 +36,8 @@ final class WorldScan {
     /** Tree found by the last {@link #scan}: size 1..8 (0 = none, or an evergreen), erosion magic number. */
     static int treeSize;
     static float treeMagic;
+    /** Its species, an index into {@link TreeSpecies#NAMES} (D47). */
+    static int treeSpecies;
 
     static void scan(IsoGridSquare sq, TileObstacles t) {
         t.reset();
@@ -91,6 +93,7 @@ final class WorldScan {
             if (!evergreen(name)) {
                 treeSize = Math.max(1, Math.min(8, tree.getSize()));
                 treeMagic = magic(sq);
+                treeSpecies = TreeSpecies.of(name);
             }
         } else if (sq.has(IsoFlagType.solid)) {
             t.blockHeight = 1.5f;

@@ -273,7 +273,7 @@ final class LeafRender {
             light[0] = 0.25f * (corners[0] + corners[3] + corners[6] + corners[9]);
             light[1] = 0.25f * (corners[1] + corners[4] + corners[7] + corners[10]);
             light[2] = 0.25f * (corners[2] + corners[5] + corners[8] + corners[11]);
-            emit(d, m, x, y, z, L.theta(i), L.phi(i), Carpets.TURN_COS[v], Carpets.TURN_SIN[v], half, L.kind(i), v,
+            emit(d, m, x, y, z, L.theta(i), L.phi(i), Carpets.TURN_COS[v], Carpets.TURN_SIN[v], half, L.species(i), L.kind(i), v,
                     L.wetness(i), offX, offY, bias);
         }
         int moving = d.count;
@@ -357,7 +357,7 @@ final class LeafRender {
                 sink.d = d;
                 sink.m = m;
                 int start = d.bakeCount;
-                int q = c.bake(best, g, size, sink, m, now);
+                int q = c.bake(best, g, size, sim.species, sink, m, now);
                 if (q < 0) break;
                 int j = d.jobs++;
                 d.jobX[j] = CarpetAtlas.x(best.slot, best.fine);
@@ -419,12 +419,12 @@ final class LeafRender {
                     else from = c.liveFrom(e, gb0 + bx, gc0 + by);
                     if (from >= n) continue;
                     for (int k = from; k < n && d.count < limit; k++) {
-                        Carpets.leaf(gb0 + bx, gc0 + by, k, e.base[idx], e.colour[idx] & 0xff, g.layer, size, lf);
+                        Carpets.leaf(gb0 + bx, gc0 + by, k, e.base[idx], e.colour[idx] & 0xff, g.layer, size, sim.species, lf);
                         float sx = LeafQuad.screenX(lf.x, lf.y, offX), sy = LeafQuad.screenY(lf.x, lf.y, lf.z, offY);
                         if (sx < x0 || sx > x1 || sy < y0 || sy > y1) continue;
                         bilinearLight(cell, lf.x, lf.y, lightLevel, playerIndex);
                         if (lastSnow) continue;
-                        emit(d, m, lf.x, lf.y, lf.z, 0f, 0f, lf.cos, lf.sin, lf.half, lf.kind, lf.variant, wet, offX,
+                        emit(d, m, lf.x, lf.y, lf.z, 0f, 0f, lf.cos, lf.sin, lf.half, lf.species, lf.kind, lf.variant, wet, offX,
                                 offY, bias);
                     }
                 }
@@ -632,7 +632,7 @@ final class LeafRender {
     }
 
     private static void emit(LeafDrawer d, AtlasManifest m, float x, float y, float z, float theta, float phi,
-                             float psiCos, float psiSin, float half, int kind, int variant, float wet, float offX,
+                             float psiCos, float psiSin, float half, int species, int kind, int variant, float wet, float offX,
                              float offY, float bias) {
         float depth = LeafQuad.depthAt(depthBase, x, y, z) - bias;
         float facing = LeafQuad.project(x, y, z, theta, phi, psiCos, psiSin, half, offX, offY, depth, quad, 0);
@@ -643,7 +643,7 @@ final class LeafRender {
             d.pos[o + k * 3 + 1] = quad[k * 3 + 1];
             d.pos[o + k * 3 + 2] = LeafQuad.vertexZ(quad[k * 3 + 2]);
         }
-        int cellIndex = m.cellOf(0, kind, variant);
+        int cellIndex = m.cellOf(species, kind, variant);
         int t = q * 4;
         float s = m.step();
         d.uv[t] = m.u0(cellIndex);

@@ -22,6 +22,7 @@ import pzmod.fallingleaves.core.deposit.WarmStart;
 import pzmod.fallingleaves.core.leaf.GroundWetness;
 import pzmod.fallingleaves.core.leaf.LeafParams;
 import pzmod.fallingleaves.core.leaf.LeafSim;
+import pzmod.fallingleaves.core.leaf.SpeciesMap;
 import pzmod.fallingleaves.core.wind.VehicleWake;
 import pzmod.fallingleaves.core.wind.WindSampler;
 import pzmod.fallingleaves.core.wind.WindSnapshot;
@@ -82,6 +83,10 @@ final class Region {
     private final float[] treeY = new float[SLOTS * MAX_TREES];
     private final float[] treeMagic = new float[SLOTS * MAX_TREES];
     private final byte[] treeSize = new byte[SLOTS * MAX_TREES];
+    private final byte[] treeSpecies = new byte[SLOTS * MAX_TREES];
+    /** The trees or the window changed: {@link #speciesMap} is rebuilt this frame. */
+    private boolean speciesDirty = true;
+    private final SpeciesMap speciesMap = new SpeciesMap(CHUNKS * CHUNK, TreeSpecies.NAMES.length);
     private final float[] treeAcc = new float[SLOTS * MAX_TREES];
     /** Per tree: leaves the season says it shed minus the leaves it dropped (D46); below 0 = shown too many. */
     private final float[] treeOwed = new float[SLOTS * MAX_TREES];
@@ -107,6 +112,7 @@ final class Region {
     private final float[] tmpY = new float[SLOTS * MAX_TREES];
     private final float[] tmpMagic = new float[SLOTS * MAX_TREES];
     private final byte[] tmpSize = new byte[SLOTS * MAX_TREES];
+    private final byte[] tmpSpecies = new byte[SLOTS * MAX_TREES];
     private int cursor;
 
     // per chunk slot: client cache (Stage 7, D32)
@@ -256,6 +262,7 @@ final class Region {
 
     Region() {
         sim = new LeafSim(grid, new LeafParams(), 3000, 0x51ed);
+        sim.species = speciesMap;
         worker = new WindWorker(WIND_N, WIND_N, WIND_CELL, grid, 0x7f4a);
         worker.start();
     }
@@ -282,6 +289,7 @@ final class Region {
 
         float dt = GameTime.isGamePaused() ? 0f : Math.min(0.1f, GameTime.getInstance().getRealworldSecondsSinceLastUpdate());
         scanChunks();
+        if (speciesDirty) mapSpecies();
         Perf.mark(Perf.Part.SCAN);
         sinceRefresh += Math.max(dt, 1f / 60f);
         sinceFull += Math.max(dt, 1f / 60f);
@@ -677,6 +685,7 @@ final class Region {
         Arrays.fill(scanned, false);
         Arrays.fill(slotHash, 0);
         Arrays.fill(treeCount, 0);
+        speciesDirty = true;
         Arrays.fill(treeOwed, 0f);
         Arrays.fill(state, UNKNOWN);
         Arrays.fill(agedAt, Double.NaN);
@@ -689,6 +698,8 @@ final class Region {
     }
 
     private void remapSlots(int dcx, int dcy) {
+        speciesDirty = true;
+        System.arraycopy(treeSpecies, 0, tmpSpecies, 0, treeSpecies.length);
         System.arraycopy(scanned, 0, tmpScanned, 0, SLOTS);
         System.arraycopy(slotHash, 0, tmpHash, 0, SLOTS);
         System.arraycopy(treeCount, 0, tmpCount, 0, SLOTS);
@@ -735,6 +746,7 @@ final class Region {
                 System.arraycopy(tmpOwed, o * MAX_TREES, treeOwed, s * MAX_TREES, MAX_TREES);
                 System.arraycopy(tmpMagic, o * MAX_TREES, treeMagic, s * MAX_TREES, MAX_TREES);
                 System.arraycopy(tmpSize, o * MAX_TREES, treeSize, s * MAX_TREES, MAX_TREES);
+                System.arraycopy(tmpSpecies, o * MAX_TREES, treeSpecies, s * MAX_TREES, MAX_TREES);
             }
     }
 
@@ -770,6 +782,10 @@ final class Region {
                 WorldScan.scan(sq, tile);
                 hash = 31 * hash + tile.hash();
                 if (WorldScan.treeSize > 0 && trees < MAX_TREES) {
+                    int t = base + trees;
+                    if (trees >= treeCount[s] || treeX[t] != wx0 + x + 0.5f || treeY[t] != wy0 + y + 0.5f
+                            || treeSpecies[t] != WorldScan.treeSpecies || treeSize[t] != WorldScan.treeSize) speciesDirty = true;
+                    treeSpecies[t] = (byte) WorldScan.treeSpecies;
                     treeX[base + trees] = wx0 + x + 0.5f;
                     treeY[base + trees] = wy0 + y + 0.5f;
                     treeMagic[base + trees] = WorldScan.treeMagic;
@@ -778,6 +794,7 @@ final class Region {
                 }
             }
         hash = 31 * hash + vehicleHash(wx0, wy0);
+        if (treeCount[s] != trees) speciesDirty = true;
         treeCount[s] = trees;
         if (loaded == 0) {
             // not streamed in yet: open ground for now, try again soon
@@ -800,6 +817,16 @@ final class Region {
         stampVehicles(wx0, wy0, i0, j0);
         sim.markObstacles(i0, j0, i0 + CHUNK * SUB, j0 + CHUNK * SUB);
         windDirty = true;
+    }
+
+    /** Which species the leaves on the ground are, from the trees of the window (D47). */
+    private void mapSpecies() {
+        speciesDirty = false;
+        speciesMap.begin(originCX * CHUNK, originCY * CHUNK);
+        for (int s = 0; s < SLOTS; s++)
+            for (int t = s * MAX_TREES, e = t + treeCount[s]; t < e; t++)
+                speciesMap.tree(treeX[t], treeY[t], treeSize[t], treeSpecies[t]);
+        speciesMap.end();
     }
 
     private void clearSlot(int i0, int j0) {
@@ -1194,11 +1221,11 @@ final class Region {
                         while (treeAcc[t] >= 1f) {
                             treeAcc[t] -= 1f;
                             if (sim.leaves.count() >= cap) continue;
-                            emitLeaf(treeX[t], treeY[t], size, ph, false);
+                            emitLeaf(treeX[t], treeY[t], size, treeSpecies[t], ph, false);
                             owed -= 1f;
                         }
                     }
-                    for (; owed >= 1f && lays > 0; lays--, owed -= 1f) emitLeaf(treeX[t], treeY[t], size, ph, true);
+                    for (; owed >= 1f && lays > 0; lays--, owed -= 1f) emitLeaf(treeX[t], treeY[t], size, treeSpecies[t], ph, true);
                     for (int tries = 0; owed <= -1f && tries < 4; tries++)
                         if (takeBack(treeX[t], treeY[t], size, owed < -THIN_DEBT ? 1 : 2)) owed += 1f;
                     treeOwed[t] = Math.max(owed, -MAX_DEBT);
@@ -1227,7 +1254,7 @@ final class Region {
      * One leaf off a tree: into the air, or with {@code direct} straight onto the ground where its fall would end on
      * average — under the crown, carried downwind for the time it takes to fall ({@link #FALL_SPEED}) — LOD, D37.
      */
-    private void emitLeaf(float tx, float ty, int size, float phase, boolean direct) {
+    private void emitLeaf(float tx, float ty, int size, int species, float phase, boolean direct) {
         float r = 0.8f + 0.3f * size;
         float a = nextFloat() * 6.2831855f, d = r * (float) Math.sqrt(nextFloat());
         float h = 2f + 0.7f * size;
@@ -1235,7 +1262,7 @@ final class Region {
         int kind = LeafFall.colour(phase, nextFloat());
         float x = tx + d * (float) Math.cos(a), y = ty + d * (float) Math.sin(a), wet = ground.value();
         if (!direct) {
-            sim.emit(x, y, z, 0f, 0f, 0f, kind, wet);
+            sim.emit(x, y, z, 0f, 0f, 0f, kind, wet, species);
             return;
         }
         float fall = z / FALL_SPEED;

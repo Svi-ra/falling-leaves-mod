@@ -11,6 +11,10 @@ Source: one folder per species under "src images/<Species>/", each with colour/o
 Every sheet holds many loose leaves, petiole down, on a blurred background. Each leaf is one connected blob of the
 opacity mask; blobs that are not a leaf (twigs: thin, low fill; crumbs: tiny or ragged heaps) are dropped.
 
+A second source: single leaves made with PixelLab, "art/leaves/<Species>/stage<N>_<k>.png" (64 px RGBA, petiole up;
+DECISIONS D47). They add to the stages of the sheets. SPECIES below gives the order (= TreeSpecies.NAMES in the adapter),
+the sheet folder, if any, and the leaf's size relative to the maple.
+
 Output, per the spec: straight (not premultiplied) RGBA8, square power-of-two atlas of CELL × CELL cells, leaf centred,
 petiole UP, >= PAD px from the cell edge, and under transparent pixels the colour of the nearest leaf pixel (no halo).
 Manifest: {"cell", "cols", "rows", "size", "species": [{"name", "stages": [[cell, ...], ...]}]} — cell index = row·cols + col.
@@ -28,6 +32,37 @@ MIN_AREA = 0.0008    # of the work image: smaller blobs are crumbs
 MIN_FILL = 0.22      # blob area / bbox area: below is a twig or a stem without a blade
 MAX_RAGGED = 100.0   # perimeter² / area: above is a heap of crumbs (whole leaves, even serrated maple: 20–70)
 STAGE_NAMES = ["green", "yellow", "brown"]
+# atlas order: (name, folder under "src images" or None, size of its art/leaves sprites relative to the cell)
+SPECIES = [("Redmaple", "Maple", 1.0), ("Riverbirch", None, 0.8), ("CockspurHawthorn", None, 0.65), ("Dogwood", None, 0.85),
+           ("CarolinaSilverbell", None, 0.9), ("Yellowwood", None, 0.95), ("EasternRedbud", None, 0.9),
+           ("AmericanLinden", None, 1.0)]
+
+
+def sprite_cell(path, scale):
+    """One PixelLab leaf: near-white specks take their neighbours' colour, then it is scaled and centred in the cell."""
+    im = np.asarray(Image.open(path).convert("RGBA")).astype(np.float32)
+    rgb, a = im[..., :3].copy(), im[..., 3]
+    lo, hi = rgb.min(2), rgb.max(2)
+    speck = (a > 0) & (lo > 165) & (hi - lo < 60)
+    good = (a > 0) & ~speck
+    for y, x in zip(*np.nonzero(speck)):
+        win = np.s_[max(0, y - 2):y + 3, max(0, x - 2):x + 3]
+        g = good[win]
+        rgb[y, x] = np.median(rgb[win][g], axis=0) if g.sum() >= 3 else (140, 112, 66)  # else a bare stem
+    ys, xs = np.nonzero(a > 5)
+    rgb, a = rgb[ys.min():ys.max() + 1, xs.min():xs.max() + 1], a[ys.min():ys.max() + 1, xs.min():xs.max() + 1] / 255.0
+    k = (CELL - 2 * PAD) * scale / max(a.shape)
+    w, h = max(1, round(a.shape[1] * k)), max(1, round(a.shape[0] * k))
+    size = lambda c: np.asarray(Image.fromarray(c.astype(np.float32)).resize((w, h), Image.BILINEAR if k > 1 else Image.BOX))
+    al = np.clip(size(a), 0, 1)
+    pre = np.dstack([size(rgb[..., c] * a) for c in range(3)])
+    out = np.zeros((CELL, CELL, 3), np.float32)
+    oa = np.zeros((CELL, CELL), np.float32)
+    oy, ox = (CELL - h) // 2, (CELL - w) // 2
+    oa[oy:oy + h, ox:ox + w] = al
+    out[oy:oy + h, ox:ox + w] = np.clip(pre / np.maximum(al, 1e-3)[..., None], 0, 255)
+    a8 = (oa * 255 + 0.5).astype(np.uint8)
+    return np.dstack([bleed(out, a8), a8])
 
 
 def blobs(mask):
@@ -151,40 +186,41 @@ def leaves_of_sheet(color_path, opacity_path):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", default=os.path.join(ROOT, "src images"))
+    ap.add_argument("--art", default=os.path.join(ROOT, "art", "leaves"))
     ap.add_argument("--out", default=os.path.join(ROOT, "mod", "42", "media", "fallingleaves"))
     ap.add_argument("--preview")
     args = ap.parse_args()
 
-    species = []
-    for name in sorted(os.listdir(args.src)):
-        d = os.path.join(args.src, name)
-        if not os.path.isdir(d):
-            continue
-        stages = {}
-        for f in os.listdir(d):
-            m = re.match(r"(.+)_stage(\d+)_color\.(jpg|png)$", f, re.I)
-            if m:
-                op = os.path.join(d, f"{m.group(1)}_stage{m.group(2)}_opacity.{m.group(3)}")
-                if not os.path.exists(op):
-                    sys.exit(f"missing opacity sheet for {f}")
-                stages[int(m.group(2))] = (os.path.join(d, f), op)
-        if stages:
-            species.append((name, [stages[k] for k in sorted(stages)]))
-    if not species:
-        sys.exit(f"no sheets under {args.src}")
-
     all_cells = []
     manifest_species = []
-    for name, sheets in species:
-        st = []
-        for k, (c, o) in enumerate(sheets):
-            cells, dropped = leaves_of_sheet(c, o)
-            idx = list(range(len(all_cells), len(all_cells) + len(cells)))
+    for name, folder, scale in SPECIES:
+        st = [[], [], []]
+        d = os.path.join(args.src, folder) if folder else None
+        if d and not os.path.isdir(d):
+            sys.exit(f"missing source sheets {d}")
+        for f in sorted(os.listdir(d)) if d else []:
+            m = re.match(r"(.+)_stage(\d+)_color\.(jpg|png)$", f, re.I)
+            if not m:
+                continue
+            op = os.path.join(d, f"{m.group(1)}_stage{m.group(2)}_opacity.{m.group(3)}")
+            if not os.path.exists(op):
+                sys.exit(f"missing opacity sheet for {f}")
+            cells, dropped = leaves_of_sheet(os.path.join(d, f), op)
+            st[int(m.group(2))] += cells
+            print(f"{name} {f}: {len(cells)} leaves, dropped {len(dropped)} large blobs {dropped} and the crumbs")
+        d = os.path.join(args.art, name)
+        for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+            m = re.match(r"stage(\d+)_\d+\.png$", f)
+            if m:
+                st[int(m.group(1))].append(sprite_cell(os.path.join(d, f), scale))
+        idx = []
+        for k, cells in enumerate(st):
+            if not cells:
+                sys.exit(f"{name}: no {STAGE_NAMES[k]} leaves")
+            idx.append(list(range(len(all_cells), len(all_cells) + len(cells))))
             all_cells += cells
-            st.append(idx)
-            print(f"{name} stage {k} ({STAGE_NAMES[k] if k < len(STAGE_NAMES) else k}): {len(cells)} leaves, "
-                  f"dropped {len(dropped)} large blobs {dropped} and the crumbs")
-        manifest_species.append({"name": name, "stages": st})
+        manifest_species.append({"name": name, "stages": idx})
+        print(f"{name}: " + ", ".join(f"{len(c)} {STAGE_NAMES[k]}" for k, c in enumerate(st)))
 
     n = len(all_cells)
     size = CELL

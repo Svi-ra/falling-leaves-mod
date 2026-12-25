@@ -1,6 +1,7 @@
 name=Falling Leaves
 id=FallingLeaves
 author=Svi-ra
+icon=icon.png
 modversion=0.0.1
 versionMin=42.23
 description=Autumn leaves with physics: leaves fall from trees, ride a wind field that flows around buildings, and pile up at curbs, in corners, along fences and on roofs. Client-side only: no save data, removing the mod restores vanilla. Needs ZombieBuddy (Java mods). Work in progress.

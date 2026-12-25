@@ -38,6 +38,8 @@ public final class LeafParticles {
     final byte[] hops;
     /** Shape variant for the renderer (atlas cell within the colour stage, in-plane rotation); fixed for life. */
     final byte[] variant;
+    /** Tree species for the renderer (D47); fixed for life. */
+    final byte[] species;
 
     public LeafParticles(int capacity) {
         if (capacity <= 0) throw new IllegalArgumentException("capacity " + capacity);
@@ -62,6 +64,7 @@ public final class LeafParticles {
         kind = new byte[capacity];
         hops = new byte[capacity];
         variant = new byte[capacity];
+        species = new byte[capacity];
     }
 
     public int count() { return count; }
@@ -81,6 +84,8 @@ public final class LeafParticles {
     public int kind(int i) { return kind[i] & 0xff; }
     /** Shape variant 0..255, chosen at spawn and kept while the leaf moves (not part of the physics). */
     public int variant(int i) { return variant[i] & 0xff; }
+    /** Tree species, not part of the physics: of the tree it fell from, or of the trees around where it was lifted. */
+    public int species(int i) { return species[i]; }
 
     /** Index of a new leaf (fields to be set by the caller), or -1 when the pool is full. */
     int add() {
@@ -111,6 +116,7 @@ public final class LeafParticles {
         kind[i] = kind[last];
         hops[i] = hops[last];
         variant[i] = variant[last];
+        species[i] = species[last];
     }
 
     void clear() {

@@ -4,6 +4,9 @@ Player-facing notes for each upload (English, BBCode-ready). Newest first.
 
 ## Unreleased (not uploaded yet)
 
+- Every deciduous tree drops its own leaves: red maple (now also in red), river birch, hawthorn, dogwood, silverbell,
+  yellowwood, redbud and linden.
+- New icons for the mod and the sack of leaves.
 - Fixed leaves shaking against the ground while you or the camera move.
 - Leaves get wet and dry gradually over game hours.
 - Leaves on the ground lie still until the wind is strong enough (about 25 km/h).

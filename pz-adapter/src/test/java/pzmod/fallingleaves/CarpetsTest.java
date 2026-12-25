@@ -62,14 +62,14 @@ class CarpetsTest {
     @Test
     void leafLayoutIsStableAndAppendOnly() {
         Carpets.Leaf a = new Carpets.Leaf(), b = new Carpets.Leaf();
-        Carpets.leaf(4000, 4100, 2, 0f, 100, LAYER, SIZE, a);
-        Carpets.leaf(4000, 4100, 2, 0f, 100, LAYER, SIZE, b);
+        Carpets.leaf(4000, 4100, 2, 0f, 100, LAYER, SIZE, null, a);
+        Carpets.leaf(4000, 4100, 2, 0f, 100, LAYER, SIZE, null, b);
         assertEquals(a.x, b.x);
         assertEquals(a.kind, b.kind);
         assertTrue(a.x >= 4000 * 0.25f && a.x < 4001 * 0.25f, "inside its block");
         assertTrue(a.y >= 4100 * 0.25f && a.y < 4101 * 0.25f);
         assertEquals(3 * LAYER * 0.25f, a.z, 1e-7f, "height depends on k only, not on the count");
-        Carpets.leaf(4000, 4100, 3, 0f, 100, LAYER, SIZE, b);
+        Carpets.leaf(4000, 4100, 3, 0f, 100, LAYER, SIZE, null, b);
         assertNotEquals(a.x, b.x, "leaves of a block differ");
     }
 
@@ -104,7 +104,7 @@ class CarpetsTest {
         e.slot = c.atlas.alloc(true);
         e.fine = true;
         Sink s = new Sink();
-        assertEquals(4, c.bake(e, g, SIZE, s, M, 0f));
+        assertEquals(4, c.bake(e, g, SIZE, null, s, M, 0f));
         assertTrue(s.minX >= CarpetAtlas.x(e.slot, true) - 1 && s.maxX <= CarpetAtlas.x(e.slot, true) + CarpetAtlas.PAGE + 1);
         // block (8, 8) of the tile is metres 2..2.25: square (2, 2) of the tile
         assertTrue((e.mask & (1 << (2 + 4 * 2))) != 0, "mask has the square under the leaves");
@@ -136,10 +136,10 @@ class CarpetsTest {
         assertEquals(0, u.own);
         int gbx = 63, gby = 50;
         t.slot = c.atlas.alloc(false);
-        c.bake(t, g, SIZE, new Sink(), M, 0f);
+        c.bake(t, g, SIZE, null, new Sink(), M, 0f);
         assertEquals(0, c.liveFrom(t, gbx, gby), "the neighbour shows part of it and has no bake");
         u.slot = c.atlas.alloc(false);
-        c.bake(u, g, SIZE, new Sink(), M, 0f);
+        c.bake(u, g, SIZE, null, new Sink(), M, 0f);
         assertEquals(2, c.liveFrom(t, gbx, gby), "both baked");
         u.seenFrame = 4;
         assertEquals(2, c.liveFrom(t, gbx, gby), "a neighbour off screen is not asked");
@@ -209,10 +209,10 @@ class CarpetsTest {
         Carpets.scan(g, 0f, 0f, t);
         Carpets.scan(g, 0f, 0f, u);
         t.slot = c.atlas.alloc(false);
-        c.bake(t, g, SIZE, new Sink(), M, 0f);
+        c.bake(t, g, SIZE, null, new Sink(), M, 0f);
         assertFalse(c.quiet(t), "the neighbour in view has no bake");
         u.slot = c.atlas.alloc(false);
-        c.bake(u, g, SIZE, new Sink(), M, 0f);
+        c.bake(u, g, SIZE, null, new Sink(), M, 0f);
         assertTrue(c.quiet(t));
         assertTrue(g.add(127, 100, 60, 0f));
         Carpets.scan(g, 0f, 0f, t);

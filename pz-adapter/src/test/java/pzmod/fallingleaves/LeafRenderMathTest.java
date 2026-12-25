@@ -15,9 +15,11 @@ class LeafRenderMathTest {
     void shippedManifestMatchesTheAtlas() throws Exception {
         AtlasManifest m = AtlasManifest.parse(Files.readString(MEDIA.resolve("leaves.json"), StandardCharsets.UTF_8));
         assertEquals(m.cell * m.cols, m.size);
-        assertTrue(m.species.length >= 1);
-        assertEquals("Maple", m.names[0]);
-        assertEquals(3, m.species[0].length, "green, yellow, brown");
+        assertArrayEquals(TreeSpecies.NAMES, m.names, "tools/leafatlas.py SPECIES");
+        assertEquals(3, TreeSpecies.of("e_dogwood_1_4"));
+        assertEquals(7, TreeSpecies.of("e_americanlindenJUMBO_1_2"));
+        assertEquals(0, TreeSpecies.of(null));
+        for (int[][] st : m.species) assertEquals(3, st.length, "green, yellow, brown");
         byte[] png = Files.readAllBytes(MEDIA.resolve("leaves.png"));
         // PNG IHDR: width and height big-endian at bytes 16 and 20, colour type 6 (RGBA) at 25, bit depth 8 at 24
         int w = ((png[16] & 0xff) << 24) | ((png[17] & 0xff) << 16) | ((png[18] & 0xff) << 8) | (png[19] & 0xff);

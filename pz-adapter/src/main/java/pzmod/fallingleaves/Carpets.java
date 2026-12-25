@@ -1,6 +1,7 @@
 package pzmod.fallingleaves;
 
 import pzmod.fallingleaves.core.deposit.DepositGrid;
+import pzmod.fallingleaves.core.leaf.SpeciesMap;
 
 /**
  * Baked layer of lying leaves (plan §3.9, DECISIONS D29). Pure bookkeeping, no game classes, unit-tested; the game side
@@ -85,14 +86,15 @@ final class Carpets {
     /** One lying leaf, as {@link #leaf} lays it out. */
     static final class Leaf {
         float x, y, z, cos, sin, half;
-        int kind, variant;
+        int kind, variant, species;
     }
 
     /**
      * Leaf {@code k} of world block {@code (gbx, gby)} on floor {@code base} with block colour {@code colour}: world
-     * position, height {@code base + (k + 1)·layer/4} (a block is four subcells), turn, half size, atlas kind and shape.
+     * position, height {@code base + (k + 1)·layer/4} (a block is four subcells), turn, half size, atlas kind, shape and
+     * species (from the trees around, {@code sp}; D47).
      */
-    static void leaf(int gbx, int gby, int k, float base, int colour, float layer, float size, Leaf o) {
+    static void leaf(int gbx, int gby, int k, float base, int colour, float layer, float size, SpeciesMap sp, Leaf o) {
         int h = hash(gbx, gby, k);
         o.x = (gbx + ((h & 255) + 0.5f) / 256f) * BLOCK_M;
         o.y = (gby + (((h >>> 8) & 255) + 0.5f) / 256f) * BLOCK_M;
@@ -104,6 +106,7 @@ final class Carpets {
         o.half = 0.5f * size * (0.8f + 0.4f * ((v * 97) & 255) / 255f);
         int h2 = hash(gby, gbx, k + 0x55);
         o.kind = Math.max(0, Math.min(255, colour + ((h2 & 31) - 16)));
+        o.species = sp == null ? 0 : sp.at(o.x, o.y, h2 >>> 8);
     }
 
     /** A tile of one plane: its slot, its bake, and the deposit as last scanned. */
@@ -369,7 +372,7 @@ final class Carpets {
      * its blocks and margin that reaches into the tile, shifted onto the plane; updates the snapshot and the square
      * mask. Returns the number of quads, or −1 (nothing changed) when the sink has no room for the worst case.
      */
-    int bake(Entry e, DepositGrid g, float size, BakeSink sink, AtlasManifest m, float now) {
+    int bake(Entry e, DepositGrid g, float size, SpeciesMap sp, BakeSink sink, AtlasManifest m, float now) {
         if (!sink.room(e.shown)) return -1;
         float ppm = e.fine ? FINE_PPM : COARSE_PPM;
         int px = CarpetAtlas.x(e.slot, e.fine), py = CarpetAtlas.y(e.slot, e.fine);
@@ -382,7 +385,7 @@ final class Carpets {
                 int idx = bx + by * SPAN;
                 int n = e.cur[idx];
                 for (int k = 0; k < n; k++) {
-                    leaf(gb0 + bx, gc0 + by, k, e.base[idx], e.colour[idx] & 0xff, g.layer, size, L);
+                    leaf(gb0 + bx, gc0 + by, k, e.base[idx], e.colour[idx] & 0xff, g.layer, size, sp, L);
                     float d = SHIFT * (L.z - plane);
                     float cx = L.x - d - x0, cy = L.y - d - y0;
                     float h = L.half;
@@ -395,7 +398,7 @@ final class Carpets {
                             px + (cx + rx + ux) * ppm, py + (cy + ry + uy) * ppm,
                             px + (cx + rx - ux) * ppm, py + (cy + ry - uy) * ppm,
                             px + (cx - rx - ux) * ppm, py + (cy - ry - uy) * ppm,
-                            m.cellOf(0, L.kind, L.variant));
+                            m.cellOf(L.species, L.kind, L.variant));
                     quads++;
                 }
             }

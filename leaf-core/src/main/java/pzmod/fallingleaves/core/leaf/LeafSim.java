@@ -64,6 +64,8 @@ public final class LeafSim {
     private float time;
     private int rng;
     private int variantSeq;
+    /** Species of leaves lifted off the ground (D47), kept up to date by the owner; null = all species 0. */
+    public SpeciesMap species;
     private long emitted;
     private long exited;
     private long rotted;
@@ -358,11 +360,18 @@ public final class LeafSim {
      * full. A leaf below the surface starts on it.
      */
     public boolean emit(float x, float y, float z, float vx, float vy, float vz, int kind, float wet) {
+        return emit(x, y, z, vx, vy, vz, kind, wet, -1);
+    }
+
+    /** As above, off a tree of {@code sp} (below 0: the species found there). */
+    public boolean emit(float x, float y, float z, float vx, float vy, float vz, int kind, float wet, int sp) {
         int i = cellX(x), j = cellY(y);
         if (!deposit.inside(i, j) || obstacles.obstacleHeight(i, j) > z && !deposit.hasFloor(i, j)) return false;
         float s = deposit.surface(i, j);
         if (obstacles.obstacleHeight(i, j) > z) z = s;
-        if (spawn(x, y, Math.max(z, s), vx, vy, vz, kind, wet, LeafParticles.FLYING) < 0) return false;
+        int q = spawn(x, y, Math.max(z, s), vx, vy, vz, kind, wet, LeafParticles.FLYING);
+        if (q < 0) return false;
+        if (sp >= 0) leaves.species[q] = (byte) sp;
         emitted++;
         return true;
     }
@@ -989,6 +998,7 @@ public final class LeafSim {
         // own sequence, not the physics RNG: adding the renderer's variant must not change any trajectory
         int v = ++variantSeq * 0x9E3779B9;
         L.variant[i] = (byte) ((v ^ (v >>> 15)) >>> 24);
+        L.species[i] = species == null ? 0 : (byte) species.at(x, y, v >>> 13);
         return i;
     }
 
