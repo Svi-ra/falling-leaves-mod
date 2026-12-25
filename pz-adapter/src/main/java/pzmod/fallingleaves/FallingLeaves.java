@@ -115,7 +115,7 @@ public final class FallingLeaves {
         if (r == null) return "no region";
         var sim = r.sim;
         return "moving=" + sim.leaves.count() + " lying=" + sim.deposit.total() + " emitted=" + sim.emitted()
-                + " exited=" + sim.exited() + " rotted=" + sim.rotted() + " trees=" + r.treeTotal() + " shedding=" + r.treesActive
+                + " exited=" + sim.exited() + " rotted=" + sim.rotted() + " recycled=" + sim.recycled() + " due=" + Math.round(r.leavesDue) + " trees=" + r.treeTotal() + " shedding=" + r.treesActive
                 + " season=" + r.season + " progress=" + r.progress + " wet=" + r.ground.value() + " crept=" + r.sim.crept() + " released=" + r.sim.released()
                 + " wind=" + r.windSpeed + "@" + r.windAngle
                 + " origin=" + sim.originX() + "," + sim.originY() + " scanned=" + r.slotsScanned

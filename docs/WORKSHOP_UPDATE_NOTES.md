@@ -7,6 +7,7 @@ Player-facing notes for each upload (English, BBCode-ready). Newest first.
 - Fixed leaves shaking against the ground while you or the camera move.
 - Leaves get wet and dry gradually over game hours.
 - Leaves on the ground lie still until the wind is strong enough (about 25 km/h).
+- Leaves build up on the ground at the pace of the season, in game time, instead of piling up within hours.
 - Smoother frames where a lot of leaves lie, and a shorter hitch when a world loads.
 - Passing cars raise clouds of dry leaves off the road, clearly visible from about 30 km/h. Wet leaves mostly stick.
 - Walking on a thick layer of fallen leaves now rustles, for players and zombies.

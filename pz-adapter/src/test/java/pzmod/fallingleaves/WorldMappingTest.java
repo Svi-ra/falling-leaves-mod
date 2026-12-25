@@ -51,6 +51,21 @@ class WorldMappingTest {
         assertTrue(t.hash() != new TileObstacles().hash());
     }
 
+    /** Shedding day by day with rot leaves as much on the ground as the warm start lays at once (D46). */
+    @Test
+    void liveFallAddsUpToTheWarmStart() {
+        float days = 90f, half = 21f, dt = 0.02f;
+        for (float magic : new float[] {0f, 0.4f, 0.9f}) {
+            double lying = 0, decay = Math.pow(0.5, dt / half);
+            for (int k = 0; k * dt < days; k++) {
+                float p = (k + 0.5f) * dt / days;
+                lying = lying * decay + dt * LeafFall.perDay(LeafFall.intensity(LeafFall.phase(p, magic)), days);
+                if (k % 900 == 899)
+                    assertEquals(LeafFall.lying(LeafFall.AUTUMN, (k + 1) * dt / days, magic, days, half), lying, 0.005, "magic " + magic + " day " + k * dt);
+            }
+        }
+    }
+
     @Test
     void seasonCurve() {
         assertEquals(0f, LeafFall.intensity(-0.5f));

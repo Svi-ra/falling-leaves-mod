@@ -67,6 +67,11 @@ final class LeafFall {
         return (float) Math.max(0.0, Math.min(1.0, f));
     }
 
+    /** Share of its season's leaves a tree sheds per game day at {@link #intensity} {@code in}; {@link #lying} is its integral. */
+    static float perDay(float in, float seasonDays) {
+        return in / (0.5f * AREA * Math.max(1f, seasonDays));
+    }
+
     private static float clamp01(float v) {
         return v < 0f ? 0f : (v > 1f ? 1f : v);
     }

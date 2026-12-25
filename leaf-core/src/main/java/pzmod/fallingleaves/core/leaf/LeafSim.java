@@ -67,6 +67,7 @@ public final class LeafSim {
     private long emitted;
     private long exited;
     private long rotted;
+    private long recycled;
     private long released;
     private long crept;
     private int creepBudget;
@@ -379,11 +380,27 @@ public final class LeafSim {
         return true;
     }
 
+    /**
+     * Takes one lying leaf back at {@code (x, y)} when {@code min..max} leaves lie in that subcell (D46: the fall shown
+     * in the air is denser than the season's, the surplus goes back out of the layer). False when nothing was taken.
+     */
+    public boolean takeBack(float x, float y, int min, int max) {
+        int i = cellX(x), j = cellY(y);
+        if (!deposit.inside(i, j)) return false;
+        int c = deposit.count(i, j);
+        if (c < min || c > max || deposit.remove(i, j, 1) == 0) return false;
+        recycled++;
+        return true;
+    }
+
+    /** Lying leaves taken back ({@link #takeBack}). */
+    public long recycled() { return recycled; }
+
     /** Removes every leaf, moving and lying; counters restart. */
     public void clear() {
         leaves.clear();
         deposit.clear();
-        emitted = exited = released = rotted = crept = 0;
+        emitted = exited = released = rotted = crept = recycled = 0;
         accumulator = depositClock = 0f;
         passTile = 0;
     }

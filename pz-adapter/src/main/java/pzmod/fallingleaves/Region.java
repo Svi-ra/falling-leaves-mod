@@ -83,6 +83,22 @@ final class Region {
     private final float[] treeMagic = new float[SLOTS * MAX_TREES];
     private final byte[] treeSize = new byte[SLOTS * MAX_TREES];
     private final float[] treeAcc = new float[SLOTS * MAX_TREES];
+    /** Per tree: leaves the season says it shed minus the leaves it dropped (D46); below 0 = shown too many. */
+    private final float[] treeOwed = new float[SLOTS * MAX_TREES];
+    private final float[] tmpOwed = new float[SLOTS * MAX_TREES];
+    /** Game hours up to which the trees have shed (NaN: not yet in this world). */
+    private double emitAt = Double.NaN;
+    /** Leaves the season model has shed from the trees in the window since the game started (stats). */
+    double leavesDue;
+    /** Longest jump of game time shed at once, hours. */
+    private static final double MAX_OWED_H = 72.0;
+    /** Leaves laid directly per frame at most; the rest stays owed. */
+    private static final int MAX_LAYS = 200;
+    /** Surplus a tree remembers at most, and from which single leaves are taken too, not only from layers. */
+    private static final float MAX_DEBT = 300f;
+    private static final float THIN_DEBT = 60f;
+    /** Subcells with more leaves are heaps (raked, drifts at walls): nothing is taken back from them. */
+    private static final int HEAP_LEAVES = 16;
     // scratch for remapping slots on scroll
     private final boolean[] tmpScanned = new boolean[SLOTS];
     private final int[] tmpHash = new int[SLOTS];
@@ -254,6 +270,7 @@ final class Region {
             cell = world.currentCell;
             placed = false; // new world or reload
             wetAt = Double.NaN;
+            emitAt = Double.NaN;
             cacheDir = worldCacheDir();
         }
         Perf.begin();
@@ -660,6 +677,7 @@ final class Region {
         Arrays.fill(scanned, false);
         Arrays.fill(slotHash, 0);
         Arrays.fill(treeCount, 0);
+        Arrays.fill(treeOwed, 0f);
         Arrays.fill(state, UNKNOWN);
         Arrays.fill(agedAt, Double.NaN);
         Arrays.fill(loadedData, null);
@@ -676,6 +694,7 @@ final class Region {
         System.arraycopy(treeCount, 0, tmpCount, 0, SLOTS);
         System.arraycopy(treeX, 0, tmpX, 0, treeX.length);
         System.arraycopy(treeY, 0, tmpY, 0, treeY.length);
+        System.arraycopy(treeOwed, 0, tmpOwed, 0, treeOwed.length);
         System.arraycopy(treeMagic, 0, tmpMagic, 0, treeMagic.length);
         System.arraycopy(treeSize, 0, tmpSize, 0, treeSize.length);
         System.arraycopy(state, 0, tmpState, 0, SLOTS);
@@ -692,6 +711,7 @@ final class Region {
                     scanned[s] = false;
                     slotHash[s] = 0;
                     treeCount[s] = 0;
+                    Arrays.fill(treeOwed, s * MAX_TREES, (s + 1) * MAX_TREES, 0f);
                     state[s] = UNKNOWN;
                     loadedData[s] = null;
                     savedStamp[s] = 0;
@@ -712,6 +732,7 @@ final class Region {
                 treeCount[s] = tmpCount[o];
                 System.arraycopy(tmpX, o * MAX_TREES, treeX, s * MAX_TREES, MAX_TREES);
                 System.arraycopy(tmpY, o * MAX_TREES, treeY, s * MAX_TREES, MAX_TREES);
+                System.arraycopy(tmpOwed, o * MAX_TREES, treeOwed, s * MAX_TREES, MAX_TREES);
                 System.arraycopy(tmpMagic, o * MAX_TREES, treeMagic, s * MAX_TREES, MAX_TREES);
                 System.arraycopy(tmpSize, o * MAX_TREES, treeSize, s * MAX_TREES, MAX_TREES);
             }
@@ -1133,14 +1154,24 @@ final class Region {
         }
     }
 
+    /**
+     * Live leaf fall (D46). How many leaves reach the ground follows the season model in game time, the same as the warm
+     * start: each tree's account {@link #treeOwed} grows by what it sheds. The leaves in the air are for the eye: trees
+     * near the player drop them at a pleasant rate in real time, far more than the season has. What the account is
+     * short of (unseen trees, fast-forward) is laid directly; every leaf shown beyond it is taken back out of the layer.
+     */
     private void emit(float dt) {
         int active = 0;
         float total = 0f;
         float dens = density * serverDensity;
+        double now = GameTime.getInstance().getWorldAgeHours();
+        float hours = Double.isNaN(emitAt) ? 0f : (float) Math.max(0.0, Math.min(MAX_OWED_H, now - emitAt));
+        emitAt = now;
         if (season == LeafFall.AUTUMN && dens > 0f) {
             float windBoost = 1f + 0.15f * windSpeed;
+            float seasonDays = seasonDays();
             lod();
-            int cap = lodCap;
+            int cap = lodCap, lays = MAX_LAYS;
             float px = playerX, py = playerY, r2 = lodRadius * lodRadius;
             for (int s = 0; s < SLOTS; s++) {
                 int n = treeCount[s];
@@ -1151,16 +1182,26 @@ final class Region {
                     if (in <= 0f) continue;
                     active++;
                     int size = treeSize[t];
-                    float rate = BASE_RATE * in * (0.5f + 0.125f * size) * windBoost * dens;
-                    total += rate;
-                    treeAcc[t] += rate * dt;
+                    float scale = (0.5f + 0.125f * size) * dens;
+                    float due = warmPerTree * scale * LeafFall.perDay(in, seasonDays) * hours / 24f;
+                    leavesDue += due;
+                    float owed = treeOwed[t] + due;
                     float dx = treeX[t] - px, dy = treeY[t] - py;
-                    boolean seen = dx * dx + dy * dy <= r2;
-                    while (treeAcc[t] >= 1f) {
-                        treeAcc[t] -= 1f;
-                        if (seen && sim.leaves.count() < cap) emitLeaf(treeX[t], treeY[t], size, ph, false);
-                        else emitLeaf(treeX[t], treeY[t], size, ph, true);
+                    if (dx * dx + dy * dy <= r2) {
+                        float rate = BASE_RATE * in * scale * windBoost;
+                        total += rate;
+                        treeAcc[t] += rate * dt;
+                        while (treeAcc[t] >= 1f) {
+                            treeAcc[t] -= 1f;
+                            if (sim.leaves.count() >= cap) continue;
+                            emitLeaf(treeX[t], treeY[t], size, ph, false);
+                            owed -= 1f;
+                        }
                     }
+                    for (; owed >= 1f && lays > 0; lays--, owed -= 1f) emitLeaf(treeX[t], treeY[t], size, ph, true);
+                    for (int tries = 0; owed <= -1f && tries < 4; tries++)
+                        if (takeBack(treeX[t], treeY[t], size, owed < -THIN_DEBT ? 1 : 2)) owed += 1f;
+                    treeOwed[t] = Math.max(owed, -MAX_DEBT);
                 }
             }
         }
@@ -1199,6 +1240,19 @@ final class Region {
         }
         float fall = z / FALL_SPEED;
         if (sim.lay(x + windX * fall, y + windY * fall, kind, wet)) laidDirect++;
+    }
+
+    /**
+     * Takes one leaf back out of the layer somewhere between the tree and where its leaves land downwind (D46). A spot
+     * outside the window counts as done: a leaf landing there has left as well.
+     */
+    private boolean takeBack(float tx, float ty, int size, int min) {
+        float a = nextFloat() * 6.2831855f, d = (0.8f + 0.3f * size) * (float) Math.sqrt(nextFloat());
+        float fall = nextFloat() * (2f + 0.7f * size) / FALL_SPEED;
+        float x = tx + d * (float) Math.cos(a) + windX * fall, y = ty + d * (float) Math.sin(a) + windY * fall;
+        float x0 = sim.originX(), y0 = sim.originY(), side = CHUNKS * CHUNK;
+        if (x < x0 || y < y0 || x >= x0 + side || y >= y0 + side) return true;
+        return sim.takeBack(x, y, min, HEAP_LEAVES);
     }
 
     /**

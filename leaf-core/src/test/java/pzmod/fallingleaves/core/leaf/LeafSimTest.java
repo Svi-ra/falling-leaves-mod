@@ -149,4 +149,20 @@ class LeafSimTest {
         assertTrue(sim.deposit.total() < lying / 200 + 2, "ten half-lives: almost nothing left, " + sim.deposit.total());
         assertEquals(sim.emitted(), sim.leaves.count() + sim.deposit.total() + sim.exited() + sim.rotted());
     }
+
+    @Test
+    void takeBackSparesSingleLeavesAndHeaps() {
+        LeafSim sim = new LeafSim(new ObstacleGrid(8, 8, 0.125f), new LeafParams(), 1, 1);
+        for (int k = 0; k < 3; k++) sim.deposit.add(2, 2, 0, 0f);
+        for (int k = 0; k < 40; k++) sim.deposit.add(5, 5, 0, 0f);
+        float x = 2.5f * 0.125f, heap = 5.5f * 0.125f;
+        assertTrue(sim.takeBack(x, x, 2, 16));
+        assertTrue(sim.takeBack(x, x, 2, 16));
+        assertTrue(!sim.takeBack(x, x, 2, 16), "the last leaf stays");
+        assertTrue(!sim.takeBack(heap, heap, 2, 16), "a heap stays");
+        assertTrue(!sim.takeBack(-1f, x, 1, 16), "outside");
+        assertEquals(1, sim.deposit.count(2, 2));
+        assertEquals(40, sim.deposit.count(5, 5));
+        assertEquals(2, sim.recycled());
+    }
 }
