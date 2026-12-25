@@ -1,5 +1,6 @@
 package pzmod.fallingleaves.core.deposit;
 
+import pzmod.fallingleaves.core.collide.GridShift;
 import java.util.Arrays;
 import pzmod.fallingleaves.core.collide.ObstacleGrid;
 
@@ -114,40 +115,27 @@ public final class DepositGrid {
     public long shift(int di, int dj) {
         if (di == 0 && dj == 0) return 0;
         long before = total;
-        int n = width * height;
-        // in place, in an order that never overwrites a subcell still to be read
-        boolean fwdJ = dj >= 0, fwdI = di >= 0;
-        for (int jj = 0; jj < height; jj++) {
-            int j = fwdJ ? jj : height - 1 - jj;
-            int sj = j + dj;
-            for (int ii = 0; ii < width; ii++) {
-                int i = fwdI ? ii : width - 1 - ii;
-                int si = i + di;
-                int k = i + j * width;
-                if (si < 0 || sj < 0 || si >= width || sj >= height) {
-                    count[k] = 0;
-                    wet[k] = 0;
-                    colour[k] = 0;
-                    base[k] = 0f;
-                } else {
-                    int s = si + sj * width;
-                    count[k] = count[s];
-                    wet[k] = wet[s];
-                    colour[k] = colour[s];
-                    base[k] = base[s];
-                }
-            }
-        }
+        GridShift.shift(count, width, height, di, dj);
+        GridShift.shift(wet, width, height, di, dj);
+        GridShift.shift(colour, width, height, di, dj);
+        GridShift.shift(base, width, height, di, dj, 0f);
         Arrays.fill(tileCount, 0);
         total = 0;
-        for (int k = 0; k < n; k++) {
-            int c = count[k];
-            if (c == 0) continue;
-            tileCount[tile(k % width, k / width)] += c;
-            total += c;
-        }
+        for (int j = 0; j < height; j++) total += countRow(j);
         touchAll();
         return before - total;
+    }
+
+    /** Adds the leaves of row {@code j} to the tile counts and returns them (a method of its own compiles early). */
+    private long countRow(int j) {
+        long n = 0;
+        for (int i = 0, k = j * width; i < width; i++, k++) {
+            int c = count[k];
+            if (c == 0) continue;
+            tileCount[tile(i, j)] += c;
+            n += c;
+        }
+        return n;
     }
 
     public boolean inside(int i, int j) {

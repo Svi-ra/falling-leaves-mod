@@ -99,14 +99,7 @@ public final class Sdf {
     public void shift(int di, int dj) {
         if (di == 0 && dj == 0) return;
         float open = Float.isInfinite(cap) ? FAR : cap;
-        boolean fwdJ = dj >= 0, fwdI = di >= 0;
-        for (int jj = 0; jj < height; jj++) {
-            int j = fwdJ ? jj : height - 1 - jj, sj = j + dj;
-            for (int ii = 0; ii < width; ii++) {
-                int i = fwdI ? ii : width - 1 - ii, si = i + di;
-                distance[i + j * width] = si < 0 || sj < 0 || si >= width || sj >= height ? open : distance[si + sj * width];
-            }
-        }
+        GridShift.shift(distance, width, height, di, dj, open);
     }
 
     private void check(ObstacleGrid grid) {

@@ -62,8 +62,10 @@ final class Region {
     private final TileObstacles tile = new TileObstacles();
 
     private boolean placed;
-    /** Game hours at the last rot step (NaN: not yet seen in this world). */
-    private double agedAt = Double.NaN;
+    /** Per slot, game hours its leaves have been aged up to (NaN: not yet seen). */
+    private final double[] agedAt = new double[SLOTS];
+    private final double[] tmpAged = new double[SLOTS];
+    private int ageCursor;
     /** Rot is applied in steps of this many game hours (and at once after a sleep). */
     static final double AGE_STEP_H = 0.25;
     /** Lua FallingLeaves_ageLeaves: game hours to add to the next rot step. */
@@ -248,30 +250,35 @@ final class Region {
         IsoPlayer player = IsoPlayer.players[0];
         if (world == null || world.currentCell == null || player == null) return false;
         if (world.currentCell != cell) {
-            if (cell != null) saveAll(); // the old world (normally already saved by OnSave)
+            // the old world is not saved here: OnSave did it, and the clock is already the new world's (D45)
             cell = world.currentCell;
             placed = false; // new world or reload
-            agedAt = Double.NaN;
             wetAt = Double.NaN;
             cacheDir = worldCacheDir();
         }
+        Perf.begin();
         worker.heartbeat();
         playerX = player.getX();
         playerY = player.getY();
         follow((int) Math.floor(playerX / CHUNK), (int) Math.floor(playerY / CHUNK));
+        Perf.mark(Perf.Part.SCROLL);
 
         float dt = GameTime.isGamePaused() ? 0f : Math.min(0.1f, GameTime.getInstance().getRealworldSecondsSinceLastUpdate());
         scanChunks();
+        Perf.mark(Perf.Part.SCAN);
         sinceRefresh += Math.max(dt, 1f / 60f);
         sinceFull += Math.max(dt, 1f / 60f);
         // a full recompute (load, teleport) at most every REFRESH_S while chunks keep streaming in, as before D36
         if (sim.pendingObstacles() > 0 && (sinceFull >= REFRESH_S || !sim.pendingIsLarge())) refresh();
         if (windDirty && sim.pendingObstacles() == 0 && sinceRefresh >= REFRESH_S) postWind();
+        Perf.mark(Perf.Part.REFRESH);
 
         environment();
         groundWetness();
         applyRotSpeed();
+        Perf.mark(Perf.Part.SEASON);
         cacheStep(Math.max(dt, 1f / 60f)); // after environment(): warm start and saves need the season
+        Perf.mark(Perf.Part.CACHE);
         worker.setBackground(windX, windY);
         WindSnapshot s = worker.exchange.acquire();
         if (s != null) snapshot = s;
@@ -280,11 +287,16 @@ final class Region {
         sim.setWind(windWithWakes(snapshot != null ? snapshot : freeStream));
         sim.setWetness(ground.value());
         sim.setAmbientWind(windSpeed);
+        Perf.mark(Perf.Part.WIND);
         if (dt > 0f) {
             emit(dt);
+            Perf.mark(Perf.Part.EMIT);
             sim.update(dt);
+            Perf.mark(Perf.Part.STEP);
         }
         ageLeaves();
+        Perf.mark(Perf.Part.AGE);
+        Perf.end();
         return true;
     }
 
@@ -335,14 +347,23 @@ final class Region {
             extraAgeHours = 0f;
             sim.age(extra);
         }
-        if (Double.isNaN(agedAt) || h < agedAt) {
-            agedAt = h;
+        // one chunk a frame: the whole window at once took 20 ms every quarter of a game hour (D45)
+        ageSlot(ageCursor, h);
+        ageCursor = (ageCursor + 1) % SLOTS;
+    }
+
+    /** Brings the leaves of slot {@code s} up to game time {@code h} once {@link #AGE_STEP_H} has passed for it. */
+    private void ageSlot(int s, double h) {
+        // a slot not READY holds no leaves from the past yet: apply() catches up what it reads
+        if (state[s] != READY || Double.isNaN(agedAt[s]) || h < agedAt[s]) {
+            agedAt[s] = h;
             return;
         }
-        double d = h - agedAt;
+        double d = h - agedAt[s];
         if (d < AGE_STEP_H) return;
-        agedAt = h;
-        sim.age((float) Math.min(d, 24.0 * 365));
+        agedAt[s] = h;
+        int tx = s % CHUNKS * CHUNK, ty = s / CHUNKS * CHUNK; // deposit tiles are 1 m
+        sim.ageTiles(tx, ty, tx + CHUNK, ty + CHUNK, (float) Math.min(d, 24.0 * 365));
     }
 
     WindSnapshot snapshot() {
@@ -619,6 +640,7 @@ final class Region {
             int nx = s % CHUNKS - dcx, ny = s / CHUNKS - dcy; // where the slot will be after the scroll
             if (nx < 0 || ny < 0 || nx >= CHUNKS || ny >= CHUNKS) saveSlot(s);
         }
+        Perf.mark(Perf.Part.SAVE);
         sim.scroll(dcx * CHUNK * SUB, dcy * CHUNK * SUB);
         originCX = wantX;
         originCY = wantY;
@@ -639,6 +661,7 @@ final class Region {
         Arrays.fill(slotHash, 0);
         Arrays.fill(treeCount, 0);
         Arrays.fill(state, UNKNOWN);
+        Arrays.fill(agedAt, Double.NaN);
         Arrays.fill(loadedData, null);
         Arrays.fill(baseReady, false);
         snapshot = null;
@@ -660,6 +683,7 @@ final class Region {
         System.arraycopy(savedStamp, 0, tmpStamp, 0, SLOTS);
         System.arraycopy(savedAgo, 0, tmpAgo, 0, SLOTS);
         System.arraycopy(waited, 0, tmpWaited, 0, SLOTS);
+        System.arraycopy(agedAt, 0, tmpAged, 0, SLOTS);
         Arrays.fill(baseReady, false); // the deposit floor follows at the next refresh
         for (int sy = 0; sy < CHUNKS; sy++)
             for (int sx = 0; sx < CHUNKS; sx++) {
@@ -673,6 +697,7 @@ final class Region {
                     savedStamp[s] = 0;
                     savedAgo[s] = 0f;
                     waited[s] = 0f;
+                    agedAt[s] = Double.NaN;
                     continue;
                 }
                 int o = ox + oy * CHUNKS;
@@ -681,6 +706,7 @@ final class Region {
                 savedStamp[s] = tmpStamp[o];
                 savedAgo[s] = tmpAgo[o];
                 waited[s] = tmpWaited[o];
+                agedAt[s] = tmpAged[o];
                 scanned[s] = tmpScanned[o];
                 slotHash[s] = tmpHash[o];
                 treeCount[s] = tmpCount[o];
@@ -978,6 +1004,7 @@ final class Region {
         state[s] = READY;
         savedAgo[s] = SAVE_EVERY_S; // written at its next turn
         savedStamp[s] = 0;
+        agedAt[s] = GameTime.getInstance().getWorldAgeHours();
     }
 
     /** Lays trees of {@link #job} until {@code deadline} (at least one); drops the job if its chunk is gone. */
@@ -1048,6 +1075,7 @@ final class Region {
     /** Queues slot {@code s} for writing if it is READY (a slot not yet loaded would overwrite its file with less). */
     private void saveSlot(int s) {
         if (cacheDir == null || state[s] != READY) return;
+        ageSlot(s, GameTime.getInstance().getWorldAgeHours()); // the file says its leaves are as old as now
         int n = CHUNK * SUB;
         DepositCodec.Block b = DepositCodec.read(sim.deposit, (s % CHUNKS) * n, (s / CHUNKS) * n, n, n);
         b.savedHours = GameTime.getInstance().getWorldAgeHours();

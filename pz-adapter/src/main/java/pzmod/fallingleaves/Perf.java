@@ -15,7 +15,50 @@ final class Perf {
     private static int fillAt;
     private static long frames;
 
+    /** Parts of the simulation frame timed by {@link #mark}; the longest frame since the last report is kept (D45). */
+    enum Part { SAVE, SCROLL, SCAN, REFRESH, SEASON, CACHE, WIND, EMIT, STEP, AGE }
+
+    private static final Part[] PARTS = Part.values();
+    private static final long[] part = new long[PARTS.length];
+    private static final long[] worst = new long[PARTS.length];
+    private static final java.lang.management.ThreadMXBean THREADS = java.lang.management.ManagementFactory.getThreadMXBean();
+    private static long worstNs;
+    /** Processor time of the main thread in the longest frame (steps of 15.6 ms on Windows): far less = it waited. */
+    private static long worstCpuNs;
+    private static long frameStart;
+    private static long cpuStart;
+    private static long last;
+
     private Perf() {}
+
+    static void begin() {
+        java.util.Arrays.fill(part, 0L);
+        cpuStart = THREADS.getCurrentThreadCpuTime();
+        frameStart = last = System.nanoTime();
+    }
+
+    /** The time since the last mark goes to {@code p}. */
+    static void mark(Part p) {
+        long now = System.nanoTime();
+        part[p.ordinal()] += now - last;
+        last = now;
+    }
+
+    static void end() {
+        long ns = last - frameStart;
+        if (ns <= worstNs) return;
+        worstNs = ns;
+        worstCpuNs = THREADS.getCurrentThreadCpuTime() - cpuStart;
+        System.arraycopy(part, 0, worst, 0, part.length);
+    }
+
+    private static String worstFrame() {
+        StringBuilder b = new StringBuilder(String.format(Locale.ROOT, " longest=%.1f(cpu %.1f", worstNs / 1e6, worstCpuNs / 1e6));
+        for (Part p : PARTS)
+            if (worst[p.ordinal()] >= 100_000L) b.append(String.format(Locale.ROOT, " %s %.1f", p.name().toLowerCase(Locale.ROOT), worst[p.ordinal()] / 1e6));
+        worstNs = 0L;
+        return b.append(')').toString();
+    }
 
     static void sim(float ms) {
         sim[simAt] = ms;
@@ -60,6 +103,6 @@ final class Perf {
                 simAvg(), simMax(), fillAvg(), fillMax(), simAvg() + fillAvg(), r == null ? 0f : r.worker.stepMs,
                 refreshMax, applyMax, r == null ? 0 : r.wakes, r == null ? 0 : r.sim.leaves.count(), r == null ? 0 : r.sim.deposit.total(),
                 LeafRender.lastQuads, LeafRender.lastTiles, LeafRender.lastMesh, r == null ? 0f : Math.min(999f, r.lodRadius),
-                r == null ? 0 : r.lodCap, r == null ? 0 : r.laidDirect, frames);
+                r == null ? 0 : r.lodCap, r == null ? 0 : r.laidDirect, frames) + worstFrame();
     }
 }

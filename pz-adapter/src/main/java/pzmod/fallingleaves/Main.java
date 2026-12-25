@@ -1,5 +1,7 @@
 package pzmod.fallingleaves;
 
+import pzmod.fallingleaves.core.leaf.LeafWarmUp;
+
 /**
  * ZombieBuddy entry point (class {@code <javaPkgName>.Main}, optional {@code main(String[])}).
  * Runs once when ZombieBuddy loads the jar. {@code @Patch} classes must sit exactly in {@code pzmod.fallingleaves}
@@ -12,6 +14,23 @@ public final class Main {
         FallingLeaves.log("v" + FallingLeaves.VERSION + " loaded (ZombieBuddy " + zombieBuddyVersion() + ", game "
                 + gameVersion() + ", java " + System.getProperty("java.version") + ")");
         FallingLeaves.debug("Lua: FallingLeaves_status(), FallingLeaves_verbose(bool), FallingLeaves_setEnabled(bool)");
+        warmUp();
+    }
+
+    /** Has the JVM compile the simulation's heavy loops while the menu is up, not in the world's first frames (D45). */
+    private static void warmUp() {
+        Thread t = new Thread(() -> {
+            try {
+                long t0 = System.nanoTime();
+                LeafWarmUp.run(Region.SIZE, 8);
+                FallingLeaves.debug("warmed up in " + (System.nanoTime() - t0) / 1_000_000L + " ms");
+            } catch (Throwable e) {
+                FallingLeaves.debug("warm-up skipped: " + e); // only a slower first second in the world
+            }
+        }, "FallingLeaves-warmup");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
     }
 
     private static String zombieBuddyVersion() {

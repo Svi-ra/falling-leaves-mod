@@ -78,6 +78,21 @@ class CacheBlockTest {
         assertEquals(64 * 64 * 2 - refused, d.total());
     }
 
+    /** The game ages one chunk a frame (D45): together they lose as many leaves as the whole window at once. */
+    @Test
+    void agingChunkByChunkRotsAsMuchAsAtOnce() {
+        DepositGrid whole = new DepositGrid(128, 128, CELL, LAYER, 3), parts = new DepositGrid(128, 128, CELL, LAYER, 9);
+        for (int k = 0; k < 60_000; k++) {
+            whole.add(k * 7 % 128, k * 7 / 128 % 128, 0, 0f);
+            parts.add(k * 7 % 128, k * 7 / 128 % 128, 0, 0f);
+        }
+        long a = whole.age(0.2f, 1f, 5f), b = 0;
+        for (int ty = 0; ty < 16; ty += 8)
+            for (int tx = 0; tx < 16; tx += 8) b += parts.ageTiles(tx, ty, tx + 8, ty + 8, 0.2f, 1f, 5f);
+        assertEquals(a, b, 0.05 * a);
+        assertEquals(whole.total() + a, parts.total() + b);
+    }
+
     @Test
     void ageTilesTouchesOnlyItsTiles() {
         DepositGrid d = filled();

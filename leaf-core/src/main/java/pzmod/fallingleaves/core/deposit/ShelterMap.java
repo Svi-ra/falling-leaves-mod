@@ -1,5 +1,6 @@
 package pzmod.fallingleaves.core.deposit;
 
+import pzmod.fallingleaves.core.collide.GridShift;
 import java.util.Arrays;
 
 /**
@@ -66,14 +67,7 @@ public final class ShelterMap {
     /** Moves the shelter with the grid (window scrolled by {@code (di, dj)}); what scrolled in is 0. No allocation. */
     public void shift(int di, int dj) {
         if (di == 0 && dj == 0) return;
-        boolean fwdJ = dj >= 0, fwdI = di >= 0;
-        for (int jj = 0; jj < height; jj++) {
-            int j = fwdJ ? jj : height - 1 - jj, sj = j + dj;
-            for (int ii = 0; ii < width; ii++) {
-                int i = fwdI ? ii : width - 1 - ii, si = i + di;
-                shelter[i + j * width] = si < 0 || sj < 0 || si >= width || sj >= height ? 0f : shelter[si + sj * width];
-            }
-        }
+        GridShift.shift(shelter, width, height, di, dj, 0f);
     }
 
     private void check(DepositGrid d) {
