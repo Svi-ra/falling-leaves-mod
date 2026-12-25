@@ -10,6 +10,7 @@ import zombie.core.Core;
 import zombie.erosion.ErosionMain;
 import zombie.erosion.season.ErosionSeason;
 import zombie.iso.IsoCell;
+import zombie.iso.IsoPuddles;
 import zombie.iso.IsoWorld;
 import zombie.iso.weather.ClimateManager;
 import zombie.pathfind.VehiclePoly;
@@ -18,8 +19,10 @@ import pzmod.fallingleaves.core.collide.ObstacleGrid;
 import pzmod.fallingleaves.core.deposit.DepositCodec;
 import pzmod.fallingleaves.core.deposit.PileShaper;
 import pzmod.fallingleaves.core.deposit.WarmStart;
+import pzmod.fallingleaves.core.leaf.GroundWetness;
 import pzmod.fallingleaves.core.leaf.LeafParams;
 import pzmod.fallingleaves.core.leaf.LeafSim;
+import pzmod.fallingleaves.core.wind.VehicleWake;
 import pzmod.fallingleaves.core.wind.WindSampler;
 import pzmod.fallingleaves.core.wind.WindSnapshot;
 
@@ -90,6 +93,11 @@ final class Region {
 
     // per chunk slot: client cache (Stage 7, D32)
     static final byte UNKNOWN = 0, LOADING = 1, LOADED = 2, READY = 3;
+    /** Its trees are being laid over frames ({@link #job}); not saved yet, so a chunk that leaves now starts over. */
+    static final byte APPLYING = 4;
+    private final WarmJob job = new WarmJob();
+    /** Main-thread time per frame for laying warm-start leaves (D39), at least one tree; larger while the window first fills. */
+    static final long APPLY_BUDGET_NS = 1_000_000L, APPLY_BUDGET_FILL_NS = 6_000_000L;
     private final byte[] state = new byte[SLOTS];
     private final byte[][] loadedData = new byte[SLOTS][];
     private final int[] savedStamp = new int[SLOTS];
@@ -126,6 +134,8 @@ final class Region {
     long leavesLoaded;
     long leavesWarm;
     float lastApplyMs;
+    /** Longest {@link #cacheStep} laying in a frame since the last {@code FallingLeaves_perf()}. */
+    float maxApplyMs;
     int slotsReady;
 
     /** The obstacles changed since the wind field last got them. */
@@ -135,6 +145,11 @@ final class Region {
     private int rng = 0x2545F491;
     private final float[] free = new float[2];
     private WindSnapshot snapshot;
+    /** Air dragged by moving vehicles (D39). */
+    private final VehicleWake wake = new VehicleWake();
+    /** Moving vehicles with a wake this frame; Lua FallingLeaves_wake. */
+    int wakes;
+    static volatile boolean wakeOn = true;
     private final WindSampler freeStream = (x, y, z, out) -> {
         out[0] = free[0];
         out[1] = free[1];
@@ -146,6 +161,12 @@ final class Region {
     float windSpeed;
     float windAngle;
     float rain;
+    /** Wetness of the leaves on the ground (D40); drawing, simulation and new leaves all read this one value. */
+    final GroundWetness ground = new GroundWetness();
+    /** World age at the last {@link #groundWetness}; NaN: a new world, the wetness starts from what the cache or weather say. */
+    private double wetAt = Double.NaN;
+    /** True until the first saved chunk of this world has told how wet its leaves were. */
+    private boolean wetFromCache;
     int season = -1;
     float progress;
     float playerX;
@@ -231,6 +252,7 @@ final class Region {
             cell = world.currentCell;
             placed = false; // new world or reload
             agedAt = Double.NaN;
+            wetAt = Double.NaN;
             cacheDir = worldCacheDir();
         }
         worker.heartbeat();
@@ -247,6 +269,7 @@ final class Region {
         if (windDirty && sim.pendingObstacles() == 0 && sinceRefresh >= REFRESH_S) postWind();
 
         environment();
+        groundWetness();
         applyRotSpeed();
         cacheStep(Math.max(dt, 1f / 60f)); // after environment(): warm start and saves need the season
         worker.setBackground(windX, windY);
@@ -254,8 +277,8 @@ final class Region {
         if (s != null) snapshot = s;
         free[0] = windX;
         free[1] = windY;
-        sim.setWind(snapshot != null ? snapshot : freeStream);
-        sim.setWetness(rain > 0.05f ? 1f : 0f);
+        sim.setWind(windWithWakes(snapshot != null ? snapshot : freeStream));
+        sim.setWetness(ground.value());
         sim.setAmbientWind(windSpeed);
         if (dt > 0f) {
             emit(dt);
@@ -263,6 +286,27 @@ final class Region {
         }
         ageLeaves();
         return true;
+    }
+
+    /** {@code wind} plus the wakes of the vehicles moving in the window; {@code wind} itself when there are none. */
+    private WindSampler windWithWakes(WindSampler wind) {
+        wakes = 0;
+        var vehicles = wakeOn ? cell.getVehicles() : null;
+        if (vehicles == null) return wind;
+        wake.begin(wind);
+        float x0 = sim.originX(), y0 = sim.originY(), side = CHUNKS * CHUNK;
+        for (BaseVehicle v : vehicles) {
+            if (!moving(v)) continue;
+            VehiclePoly p = v.getPoly();
+            if (p == null || p.z > 0.5f) continue;
+            float x = 0.25f * (p.x1 + p.x2 + p.x3 + p.x4), y = 0.25f * (p.y1 + p.y2 + p.y3 + p.y4);
+            if (x < x0 || y < y0 || x > x0 + side || y > y0 + side) continue;
+            float a = 0.5f * (float) Math.hypot(p.x2 - p.x1, p.y2 - p.y1), b = 0.5f * (float) Math.hypot(p.x3 - p.x2, p.y3 - p.y2);
+            // physics axes: x = world x, z = world y (VehiclePhysicsPacket.java:166, RECON §4)
+            wake.add(x, y, v.jniLinearVelocity.x, v.jniLinearVelocity.z, Math.max(a, b), Math.min(a, b));
+        }
+        wakes = wake.count();
+        return wakes == 0 ? wind : wake;
     }
 
     /** Sandbox RotSpeed into the leaf parameters (aging, catch-up and the warm-start model all read them). */
@@ -273,6 +317,17 @@ final class Region {
     }
 
     /** Rot and browning by game time (plan §3.7, DECISIONS D30); a jump back in time (another save) restarts the clock. */
+    private void groundWetness() {
+        double h = GameTime.getInstance().getWorldAgeHours();
+        if (Double.isNaN(wetAt)) {
+            ground.reset(IsoPuddles.getInstance().getWetGroundFinalValue());
+            wetFromCache = true;
+        } else {
+            ground.advance(h - wetAt, rain);
+        }
+        wetAt = h;
+    }
+
     private void ageLeaves() {
         double h = GameTime.getInstance().getWorldAgeHours();
         float extra = extraAgeHours;
@@ -740,8 +795,8 @@ final class Region {
     }
 
     /**
-     * Moving vehicles are left out of the obstacle map: each move would restamp chunks and recompute the SDF
-     * (~15 ms for the region, DECISIONS D25). Their air wake is Stage 9.
+     * Moving vehicles are left out of the obstacle map: the scan passes a chunk about once a second, so they would
+     * leave ghosts behind (DECISIONS D25, D39). They drag air instead ({@link #windWithWakes}).
      */
     private static boolean moving(BaseVehicle v) {
         return Math.abs(v.getCurrentSpeedKmHour()) > 1f;
@@ -835,11 +890,12 @@ final class Region {
                 default -> {}
             }
         }
-        if (applyAt >= 0) {
+        if (job.active || applyAt >= 0) {
             long t0 = System.nanoTime();
-            apply(applyAt);
+            if (!job.active) apply(applyAt);
+            if (job.active) layTrees(t0 + (slotsReady < SLOTS / 2 ? APPLY_BUDGET_FILL_NS : APPLY_BUDGET_NS));
             lastApplyMs = (System.nanoTime() - t0) / 1e6f;
-            ready++;
+            maxApplyMs = Math.max(maxApplyMs, lastApplyMs);
         }
         slotsReady = ready;
         // one slot a frame round-robin: write what changed, at most every SAVE_EVERY_S
@@ -862,13 +918,14 @@ final class Region {
         return true;
     }
 
-    /** Puts the read file (or the warm start) of slot {@code s} into the deposit and marks it READY. */
+    /**
+     * Puts the read file of slot {@code s} into the deposit and marks it READY; a warm start or a catch-up goes to
+     * {@link #job} first, whose end marks it.
+     */
     private void apply(int s) {
         byte[] data = loadedData[s];
         loadedData[s] = null;
-        state[s] = READY;
-        savedAgo[s] = SAVE_EVERY_S; // written at its next turn
-        savedStamp[s] = 0;
+        ready(s);
         int sx = s % CHUNKS, sy = s / CHUNKS, n = CHUNK * SUB;
         int i0 = sx * n, j0 = sy * n;
         double now = GameTime.getInstance().getWorldAgeHours();
@@ -889,14 +946,20 @@ final class Region {
             }
         }
         if (b == null) {
-            long laid = layTrees(s, 1f, 0f, 0f, 0, days, half, 0);
+            startJob(s, 1f, 0f, 0f, 0, days, half, 0);
             chunksWarm++;
-            leavesWarm += laid;
-            FallingLeaves.debug("chunk " + (originCX + sx) + "," + (originCY + sy) + " warm-started: " + laid + " leaves");
             return;
         }
         sim.deposit.addBlock(i0, j0, n, n, b.counts, b.wets, b.colours);
         long loaded = b.total();
+        if (wetFromCache && loaded > 0) {
+            // the game may not remember how wet the ground was; the saved leaves do
+            wetFromCache = false;
+            double sum = 0;
+            for (int k = 0; k < b.counts.length; k++) sum += (double) b.counts[k] * (b.wets[k] & 0xff);
+            ground.reset((float) (sum / 255.0 / loaded));
+            ground.advance(now - b.savedHours, rain);
+        }
         chunksLoaded++;
         leavesLoaded += loaded;
         double away = now - b.savedHours;
@@ -905,22 +968,47 @@ final class Region {
             int tx0 = i0 / SUB, ty0 = j0 / SUB; // deposit tiles are 1 m = SUB subcells
             sim.ageTiles(tx0, ty0, tx0 + CHUNK, ty0 + CHUNK, h);
             float decay = (float) Math.pow(0.5, h / (half * 24.0));
-            long laid = layTrees(s, 1f, decay, b.progress, b.season, days, half, (int) (b.savedHours * 4));
+            startJob(s, 1f, decay, b.progress, b.season, days, half, (int) (b.savedHours * 4));
             chunksCaughtUp++;
-            leavesWarm += laid;
-            FallingLeaves.debug("chunk " + (originCX + sx) + "," + (originCY + sy) + " loaded " + loaded + ", away " + h + " h, +" + laid);
+            FallingLeaves.debug("chunk " + (originCX + sx) + "," + (originCY + sy) + " loaded " + loaded + ", away " + h + " h");
         }
     }
 
+    private void ready(int s) {
+        state[s] = READY;
+        savedAgo[s] = SAVE_EVERY_S; // written at its next turn
+        savedStamp[s] = 0;
+    }
+
+    /** Lays trees of {@link #job} until {@code deadline} (at least one); drops the job if its chunk is gone. */
+    private void layTrees(long deadline) {
+        int sx = job.cx - originCX, sy = job.cy - originCY, s = sx + sy * CHUNKS, n = CHUNK * SUB;
+        if (sx < 0 || sy < 0 || sx >= CHUNKS || sy >= CHUNKS || state[s] != APPLYING) {
+            job.active = false;
+            return;
+        }
+        while (job.next < job.trees) {
+            int k = job.next++;
+            warm.crown = job.crown[k];
+            job.laid += warm.layTree(sim.deposit, sim.shelter, sx * n, sy * n, n, n, (job.x[k] - sim.originX()) / CELL,
+                    (job.y[k] - sim.originY()) / CELL, job.count[k], job.lo[k], job.hi[k], job.wet, job.seed[k]);
+            if (System.nanoTime() >= deadline) break;
+        }
+        if (job.next < job.trees) return;
+        job.active = false;
+        leavesWarm += job.laid;
+        ready(s);
+        FallingLeaves.debug("chunk " + job.cx + "," + job.cy + ": +" + job.laid + " leaves from " + job.trees + " trees");
+    }
+
     /**
-     * Lays into slot {@code s} the leaves the trees of it and its neighbours dropped: per tree
+     * Collects into {@link #job} for slot {@code s} the leaves the trees of it and its neighbours dropped: per tree
      * {@code K·(lying(now) − decay·lying(then))} (then = the save; decay 0 for a warm start).
      */
-    private long layTrees(int s, float scale, float decay, float thenProgress, int thenSeason, float days, float half, int salt) {
-        int sx = s % CHUNKS, sy = s / CHUNKS, n = CHUNK * SUB;
-        int i0 = sx * n, j0 = sy * n;
-        float wet = rain > 0.05f ? 1f : 0f;
-        long laid = 0;
+    private void startJob(int s, float scale, float decay, float thenProgress, int thenSeason, float days, float half, int salt) {
+        int sx = s % CHUNKS, sy = s / CHUNKS;
+        state[s] = APPLYING;
+        job.begin(originCX + sx, originCY + sy, ground.value());
         for (int dy = -1; dy <= 1; dy++)
             for (int dx = -1; dx <= 1; dx++) {
                 int nx = sx + dx, ny = sy + dy;
@@ -937,15 +1025,11 @@ final class Region {
                     float ph = LeafFall.phase(progress, magic);
                     int lo = season == LeafFall.AUTUMN ? LeafFall.colour(ph - 0.5f, 0f) : 200;
                     int hi = season == LeafFall.AUTUMN ? LeafFall.colour(ph, 1f) : 255;
-                    warm.crown = (0.8f + 0.3f * size) * SUB;
                     int wx = (int) Math.floor(treeX[t]), wy = (int) Math.floor(treeY[t]);
                     int seed = (wx * 73856093) ^ (wy * 19349663) ^ (salt * 83492791);
-                    laid += warm.layTree(sim.deposit, sim.shelter, i0, j0, n, n,
-                            (treeX[t] - sim.originX()) / CELL, (treeY[t] - sim.originY()) / CELL,
-                            count, lo, hi, wet, seed);
+                    job.add(treeX[t], treeY[t], (0.8f + 0.3f * size) * SUB, count, lo, hi, seed);
                 }
             }
-        return laid;
     }
 
     /** Days of the current season (ErosionSeason), 90 when unknown. */
@@ -1080,7 +1164,7 @@ final class Region {
         float h = 2f + 0.7f * size;
         float z = h * (0.55f + 0.45f * nextFloat());
         int kind = LeafFall.colour(phase, nextFloat());
-        float x = tx + d * (float) Math.cos(a), y = ty + d * (float) Math.sin(a), wet = rain > 0.05f ? 1f : 0f;
+        float x = tx + d * (float) Math.cos(a), y = ty + d * (float) Math.sin(a), wet = ground.value();
         if (!direct) {
             sim.emit(x, y, z, 0f, 0f, 0f, kind, wet);
             return;

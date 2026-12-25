@@ -74,7 +74,7 @@ class EdgeAccumulationTest {
     @Test
     void eddiesPullScatteredLeavesToTheWallEvenInCalmShelter() {
         LeafSim sim = new LeafSim(wallGrid(), new LeafParams(), 256, 1);
-        sim.setAmbientWind(6f); // the weather is windy; the sampled wind here is calm (no sampler = lee)
+        sim.setAmbientWind(10f); // the weather is windy; the sampled wind here is calm (no sampler = lee)
         long far = 0;
         for (int j = 8; j < 56; j += 2)
             for (int i = 32; i < 44; i += 2) { // 0.5–2 m from the wall
@@ -82,7 +82,7 @@ class EdgeAccumulationTest {
                 far++;
             }
         float before = meanDistanceToWall(sim.deposit);
-        for (int k = 0; k < 60 * 60; k++) sim.step();
+        for (int k = 0; k < 120 * 60; k++) sim.step();
         assertEquals(far, sim.deposit.total() + sim.leaves.count(), "creep moves leaves, never loses them");
         assertTrue(sim.crept() > 0, "leaves slid as particles, not moved inside the grid");
         float after = meanDistanceToWall(sim.deposit);
@@ -98,6 +98,20 @@ class EdgeAccumulationTest {
         for (int j = 8; j < 56; j += 4) assertEquals(1, sim.deposit.count(36, j), "leaf stayed at row " + j);
     }
 
+    /** D40: up to a fresh breeze (18 km/h), dry leaves lie still, beside a wall as in the open. */
+    @Test
+    void lyingLeavesStayPutInABreeze() {
+        for (float v : new float[] {1.4f, 3f, 5f}) {
+            LeafSim sim = new LeafSim(wallGrid(), new LeafParams(), 256, 1);
+            sim.setAmbientWind(v);
+            sim.setWind(new UniformWind(v, 0f));
+            for (int j = 4; j < 60; j++)
+                for (int i = 4; i < 48; i++) for (int k = 0; k < 5; k++) sim.deposit.add(i, j, 0, 0f);
+            for (int k = 0; k < 20 * 60; k++) sim.step();
+            assertEquals(0, sim.released() + sim.crept(), "leaves set moving at " + v + " m/s");
+        }
+    }
+
     /**
      * In game 2026-12-16 (wind 9 m/s over a warm-started yard): lifting earlier in a deposit pass filled the pool of
      * moving leaves, and creep later in the same pass spawned into the full pool (index −1). Creep must stop at a full
@@ -106,16 +120,16 @@ class EdgeAccumulationTest {
     @Test
     void creepNeverOverfillsThePoolInAGale() {
         LeafSim sim = new LeafSim(wallGrid(), new LeafParams(), 48, 3);
-        sim.setAmbientWind(9f);
+        sim.setAmbientWind(15f);
         // gusty wind: some subcells over the lifting threshold, the sheltered ones below it (creep)
-        UniformWind gust = new UniformWind(4f, 0.5f);
+        UniformWind gust = new UniformWind(7f, 0.9f);
         sim.setWind(gust);
         long laid = 0;
         for (int j = 0; j < 64; j++)
             for (int i = 0; i < 48; i++)
                 for (int k = 0; k < 6; k++) if (sim.deposit.add(i, j, k * 40, 0f)) laid++;
         for (int k = 0; k < 20 * 60; k++) {
-            gust.wx = (k / 30) % 2 == 0 ? 9f : 2.5f;
+            gust.wx = (k / 30) % 2 == 0 ? 15f : 4.4f;
             sim.step();
         }
         assertEquals(laid, sim.deposit.total() + sim.leaves.count() + sim.exited() + sim.rotted(),

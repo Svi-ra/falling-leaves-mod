@@ -49,15 +49,16 @@ final class Perf {
         return frames;
     }
 
-    /** One line for tests and the budget table of plan §4; resets the refresh maximum. */
+    /** One line for tests and the budget table of plan §4; resets the refresh and laying maxima. */
     static String report(Region r) {
         float refreshMax = r == null ? 0f : r.maxRefreshMs;
-        if (r != null) r.maxRefreshMs = 0f;
+        float applyMax = r == null ? 0f : r.maxApplyMs;
+        if (r != null) r.maxRefreshMs = r.maxApplyMs = 0f;
         return String.format(Locale.ROOT,
-                "simAvg=%.3f simMax=%.3f fillAvg=%.3f fillMax=%.3f mainAvg=%.3f windStepMs=%.2f refreshMaxMs=%.2f"
+                "simAvg=%.3f simMax=%.3f fillAvg=%.3f fillMax=%.3f mainAvg=%.3f windStepMs=%.2f refreshMaxMs=%.2f applyMaxMs=%.2f wakes=%d"
                         + " moving=%d lying=%d quads=%d tileQuads=%d meshQuads=%d lodRadius=%.1f lodCap=%d laidDirect=%d frames=%d",
                 simAvg(), simMax(), fillAvg(), fillMax(), simAvg() + fillAvg(), r == null ? 0f : r.worker.stepMs,
-                refreshMax, r == null ? 0 : r.sim.leaves.count(), r == null ? 0 : r.sim.deposit.total(),
+                refreshMax, applyMax, r == null ? 0 : r.wakes, r == null ? 0 : r.sim.leaves.count(), r == null ? 0 : r.sim.deposit.total(),
                 LeafRender.lastQuads, LeafRender.lastTiles, LeafRender.lastMesh, r == null ? 0f : Math.min(999f, r.lodRadius),
                 r == null ? 0 : r.lodCap, r == null ? 0 : r.laidDirect, frames);
     }

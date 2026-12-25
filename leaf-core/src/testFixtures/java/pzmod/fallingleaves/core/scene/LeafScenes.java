@@ -41,23 +41,24 @@ public final class LeafScenes {
         return List.of(lHouse(), curb(), field());
     }
 
-    /** The L-house of {@link WindScenes}, west wind 6 m/s, trees along the west edge. */
+    /** The L-house of {@link WindScenes}, west wind 10.5 m/s, trees along the west edge. */
     public static Scene lHouse() {
         WindScenes.Scene w = WindScenes.lHouse();
-        return new Scene("lhouse", w.grid(), w.windX(), w.windY(), new Source(2, 6, 14, 58, 4, 10), 300f, 20f, 60f,
+        return new Scene("lhouse", w.grid(), 10.5f, 0f, new Source(2, 6, 14, 58, 4, 10), 300f, 20f, 60f,
                 w.shadow(), new Region("open south", 20, 46, 44, 58));
     }
 
     /**
-     * A street (asphalt, west half) along a 0.15 m curb with a raised lawn east of it, west wind 4.5 m/s: leaves
-     * skitter over the asphalt and stop at the curb.
+     * A street (asphalt, west half) along a 0.15 m curb with a raised lawn east of it, west wind 8 m/s: leaves
+     * skitter over the asphalt and stop at the curb. The trees are low, or the wind carries the leaves over the
+     * whole street before they land.
      */
     public static Scene curb() {
         ObstacleGrid g = grid();
         g.fillRect(0, 0, 32, 64, 0f, 1f, ObstacleGrid.SURFACE_ASPHALT);
         g.fillRect(32, 0, 64, 64, 0.15f, 1f, ObstacleGrid.SURFACE_GROUND);
         g.fillRect(32, 0, 32.125f, 64, 0.15f, 1f, ObstacleGrid.SURFACE_CURB);
-        return new Scene("curb", g, 4.5f, 0f, new Source(2, 4, 12, 60, 4, 10), 300f, 20f, 60f,
+        return new Scene("curb", g, 8f, 0f, new Source(2, 4, 12, 60, 2, 5.7f), 300f, 20f, 60f,
                 new Region("curb strip", 31, 8, 32, 56), new Region("street", 14, 8, 30, 56));
     }
 

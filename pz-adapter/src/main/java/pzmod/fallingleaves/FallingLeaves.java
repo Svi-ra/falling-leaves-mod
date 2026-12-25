@@ -116,7 +116,8 @@ public final class FallingLeaves {
         var sim = r.sim;
         return "moving=" + sim.leaves.count() + " lying=" + sim.deposit.total() + " emitted=" + sim.emitted()
                 + " exited=" + sim.exited() + " rotted=" + sim.rotted() + " trees=" + r.treeTotal() + " shedding=" + r.treesActive
-                + " season=" + r.season + " progress=" + r.progress + " wind=" + r.windSpeed + "@" + r.windAngle
+                + " season=" + r.season + " progress=" + r.progress + " wet=" + r.ground.value() + " crept=" + r.sim.crept() + " released=" + r.sim.released()
+                + " wind=" + r.windSpeed + "@" + r.windAngle
                 + " origin=" + sim.originX() + "," + sim.originY() + " scanned=" + r.slotsScanned
                 + " windSteps=" + r.worker.steps + " windMs=" + r.worker.stepMs + " refreshes=" + r.refreshes
                 + " refreshMs=" + r.lastRefreshMs + " refreshMaxMs=" + r.maxRefreshMs + " windPosts=" + r.windPosts + " ready=" + r.slotsReady + " loaded=" + r.chunksLoaded + "/" + r.leavesLoaded

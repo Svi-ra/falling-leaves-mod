@@ -13,5 +13,10 @@
 - После изменений: `.\gradlew.bat test :pz-adapter:deployMod`, никогда при запущенной игре.
 - Консоль чистая: только строка версии, строка статуса на мир, `WARN`/`ERROR`; остальное — `debug(...)`.
 - Тесты в игре — через TestBridge (скилл `pz-game-control`); тест-листы `docs/PHASE<N>_TEST.md`.
+- Правила поведения в тестах:
+  - Режим бога (`TB.safe(true)`) — всегда, первым действием, если тест не про характеристики игрока; в конце выключить.
+  - Быстрое или дёрганое разбирать покадрово: пауза `setGameSpeed(0)`, затем шаг на один кадр —
+    `UIManager.getSpeedControls():ButtonClicked('StepForward')` (та же кнопка есть в UI у скоростей), после каждого
+    шага снимок или `FallingLeaves_stats()`; в конце `setGameSpeed(1)`.
 - Решения → `DECISIONS.md`; изменения → `CHANGELOG.md`; заметки для игроков → `docs/WORKSHOP_UPDATE_NOTES.md`.
 - Загрузка на Workshop — только по просьбе автора (скилл `steam-workshop`).

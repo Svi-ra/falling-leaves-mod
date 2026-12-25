@@ -192,14 +192,14 @@ public final class LeafSim {
      * {@link #refreshObstacles} does a full one.
      */
     public boolean pendingIsLarge() {
-        int m = sdf.reach(cell), w = obstacles.width, h = obstacles.height;
-        long cost = 0;
+        // the changed area itself, without the reach around it: a scroll by two chunks (a quarter of the window)
+        // goes in pieces over some 25 frames instead of one 25 ms frame (D39)
+        long area = 0;
         for (int k = 0; k < dirtyCount; k++) {
             int o = k * 4;
-            cost += (long) (Math.min(w, dirty[o + 2] + 2 * m) - Math.max(0, dirty[o] - 2 * m))
-                    * (Math.min(h, dirty[o + 3] + 2 * m) - Math.max(0, dirty[o + 1] - 2 * m));
+            area += (long) (dirty[o + 2] - dirty[o]) * (dirty[o + 3] - dirty[o + 1]);
         }
-        return cost * 5 >= (long) w * h * 3;
+        return area * 2 >= (long) obstacles.width * obstacles.height;
     }
 
     /** Appends a rectangle without merging (a remainder of one already merged); room is kept for it. */
@@ -798,8 +798,9 @@ public final class LeafSim {
             px += w[0] * r;
             py += w[1] * r;
         }
-        float amb = ambientWind / p.dryThreshold;
-        float eddy = p.eddyRate * Math.min(1f, amb * amb);
+        float amb = (ambientWind / (p.dryThreshold * (1f + p.wetGrip * deposit.wetness(i, j))) - p.eddyStart) / (1f - p.eddyStart);
+        amb = amb <= 0f ? 0f : Math.min(1f, amb);
+        float eddy = p.eddyRate * amb * amb;
         float dist = sdf.at(i, j);
         if (eddy > 0f && dist > 0f && dist < p.attractRadius) {
             sdf.gradient(i, j, grad); // away from the nearest obstacle: the pull is against it

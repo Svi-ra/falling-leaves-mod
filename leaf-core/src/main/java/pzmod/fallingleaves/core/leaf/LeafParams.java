@@ -58,8 +58,11 @@ public final class LeafParams {
     public float surfaceProbe = 0.05f;
 
     // --- lying leaves: friction and the wind threshold ---
-    /** Wind speed that starts a dry leaf moving on open ground (friction {@link #muReference}), m/s. */
-    public float dryThreshold = 4f;
+    /**
+     * Wind speed that starts a dry leaf moving on open ground (friction {@link #muReference}), m/s: 25 km/h, about
+     * Beaufort 4, where loose paper starts to move (D40).
+     */
+    public float dryThreshold = 7f;
     /** Wet leaves stick: the threshold speed is × (1 + wetGrip · wetness). */
     public float wetGrip = 0.8f;
     /** Static friction per {@link ObstacleGrid} surface type (ground, asphalt, curb, roof, wall, fence, vehicle). */
@@ -115,13 +118,15 @@ public final class LeafParams {
      * exposed leaf and second at the threshold speed), from {@link #creepStart} × threshold up; open ground is swept.
      */
     public float creepRate = 0.05f;
-    public float creepStart = 0.3f;
+    public float creepStart = 0.75f;
     /**
      * Eddies at walls: lying leaves within {@link #attractRadius} of a wall, fence, curb or car slide towards it at
-     * up to this rate per exposed leaf and second (full in the nearer half of the radius), × (ambient wind /
-     * {@link #dryThreshold})², capped at 1 — also inside a wind shadow, where the mean wind leaves them scattered.
+     * up to this rate per exposed leaf and second (full in the nearer half of the radius) — also inside a wind
+     * shadow, where the mean wind leaves them scattered. Only in a wind worth it: nothing below {@link #eddyStart} ×
+     * the threshold speed of the leaf (wet leaves: higher), growing quadratically to the full rate at the threshold.
      */
-    public float eddyRate = 0.1f;
+    public float eddyRate = 0.05f;
+    public float eddyStart = 0.75f;
     /** A creeping leaf slides this far (uniform), metres. */
     public float creepDistMin = 0.15f;
     public float creepDistMax = 0.5f;
@@ -138,9 +143,13 @@ public final class LeafParams {
     /** Side slope of a raked pile, degrees (loose dry leaves). */
     public float pileSlopeDeg = 35f;
 
-    /** Time constants for leaves to soak up rain and to dry, seconds. */
+    /**
+     * Time constants, seconds, for a leaf to take on the wetness given to {@link LeafSim#setWetness} from below and
+     * from above. That value itself changes over game hours ({@link GroundWetness}); this only blends in leaves that
+     * come with another one (a sack, a saved chunk).
+     */
     public float wettingTime = 60f;
-    public float dryingTime = 7200f;
+    public float dryingTime = 60f;
     /** Rot (plan §3.7): half-life of a dry lying leaf in game days; wet leaves rot {@code wetRot} times faster. */
     public float rotHalfLifeDays = 21f;
     public float wetRot = 3f;
@@ -195,6 +204,7 @@ public final class LeafParams {
         creepRate = clamp(creepRate, 0f, 10f);
         creepStart = clamp(creepStart, 0f, 0.99f);
         eddyRate = clamp(eddyRate, 0f, 50f);
+        eddyStart = clamp(eddyStart, 0f, 0.99f);
         attractRadius = clamp(attractRadius, 0.25f, 10f);
         creepDistMin = clamp(creepDistMin, 0.01f, 3f);
         creepDistMax = clamp(creepDistMax, creepDistMin, 3f);

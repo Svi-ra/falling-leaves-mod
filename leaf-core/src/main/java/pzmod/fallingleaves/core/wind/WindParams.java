@@ -20,7 +20,7 @@ public final class WindParams {
     /** Brinkman drag of porous cells at permeability 0, 1/s (scaled by 1 − permeability). */
     public float porousDrag = 12f;
     /** Pressure iterations per step (red-black SOR, warm-started from the previous step; see DECISIONS D20). */
-    public int pressureIterations = 30;
+    public int pressureIterations = 20;
     /** Over-relaxation factor of the pressure solve, 1 = Gauss-Seidel. */
     public float sor = 1.8f;
     /** Gust strength: the background speed varies by ± this fraction. */

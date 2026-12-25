@@ -104,6 +104,8 @@ FF = `D:\Floppy-Fabrics` (эталон практик), его факты — с
   (`:44325`). Ребро бордюра по индексу спрайта — ручная таблица в `tools/` (риск плана подтверждён).
 - **Машины**: `BaseVehicle.getPoly()/getPolyPlusRadius()` (`VehiclePoly`), `getAngleZ()`, `getForwardVector`,
   `getLinearVelocity`, `getCurrentSpeedKmHour`, `getWorldTransform`, `getScript()` (габариты) — каждый кадр.
+  Оси физики: x = x мира, **z = y мира**, y — высота (`VehiclePhysicsPacket.java:166`, `BaseVehicle.getSpeed2D`
+  `:4420`); скорость — публичное поле `jniLinearVelocity` (`:293`), м/с (км/ч = × 3.6, `VehicleManager.java:237`).
 
 ## 5. Деревья и сезон (п.5)
 

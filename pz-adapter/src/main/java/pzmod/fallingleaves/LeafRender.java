@@ -287,7 +287,7 @@ final class LeafRender {
         c.frame++;
         if (zoom < 1.35f) fineLod = true;
         else if (zoom > 1.5f) fineLod = false;
-        float wet = r.rain > 0.05f ? 1f : 0f;
+        float wet = r.ground.value();
 
         long p0 = System.nanoTime();
         // 1. tiles in view: scan the deposit under them (only where its stamps changed)

@@ -69,6 +69,9 @@ public final class WindField {
     private final byte[] uSolid;
     private final byte[] vSolid;
 
+    /** Scratch of {@link #slidingMax}. */
+    private final int[] maxQueue;
+
     private final float[] rampU;
     private final float[] rampV;
     private int rampBand = -1;
@@ -102,6 +105,7 @@ public final class WindField {
         open4 = new byte[nc];
         invSides = new float[nc];
         gust = new float[nc];
+        maxQueue = new int[Math.max(nx, ny)];
         uSolid = new byte[nu];
         vSolid = new byte[nv];
         rampU = new float[nu];
@@ -541,20 +545,25 @@ public final class WindField {
         return t <= 0f ? 0f : (t >= 1f ? 1f : t * t);
     }
 
-    /** Separable square max filter of cell heights. */
+    /** Separable square max filter of cell heights: linear in the grid whatever the radius (D39). */
     private void computeShelter(int r) {
-        for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++) {
-                float m = 0f;
-                for (int k = Math.max(0, i - r), e = Math.min(nx - 1, i + r); k <= e; k++) m = Math.max(m, cellHeight[ci(k, j)]);
-                scratch[ci(i, j)] = m;
+        for (int j = 0; j < ny; j++) slidingMax(cellHeight, scratch, j * nx, 1, nx, r);
+        for (int i = 0; i < nx; i++) slidingMax(scratch, shelter, i, nx, ny, r);
+    }
+
+    /** {@code dst[k] = max(src[k − r .. k + r])} along one line of {@code n} cells, with a queue of falling maxima. */
+    private void slidingMax(float[] src, float[] dst, int start, int step, int n, int r) {
+        int[] q = maxQueue;
+        int head = 0, tail = 0, in = 0;
+        for (int k = 0; k < n; k++) {
+            for (int e = Math.min(n - 1, k + r); in <= e; in++) {
+                float v = src[start + in * step];
+                while (tail > head && src[start + q[tail - 1] * step] <= v) tail--;
+                q[tail++] = in;
             }
-        for (int j = 0; j < ny; j++)
-            for (int i = 0; i < nx; i++) {
-                float m = 0f;
-                for (int k = Math.max(0, j - r), e = Math.min(ny - 1, j + r); k <= e; k++) m = Math.max(m, scratch[ci(i, k)]);
-                shelter[ci(i, j)] = m;
-            }
+            while (q[head] < k - r) head++;
+            dst[start + k * step] = src[start + q[head] * step];
+        }
     }
 
     /** dst ← src shifted so that new (i, j) = old (i + di, j + dj); {@code tmp} must hold w·h floats. */

@@ -46,9 +46,9 @@ class LeafSimTest {
 
     @Test
     void wetLeavesNeedStrongerWindToBeLifted() {
-        assertTrue(liftedFromLayer(0f, 5.5f) > 0, "dry leaves go at 5.5 m/s");
-        assertEquals(0, liftedFromLayer(1f, 5.5f), "soaked leaves stay at 5.5 m/s");
-        assertTrue(liftedFromLayer(1f, 9.5f) > 0, "soaked leaves go at 9.5 m/s");
+        assertTrue(liftedFromLayer(0f, 9.5f) > 0, "dry leaves go at 9.5 m/s");
+        assertEquals(0, liftedFromLayer(1f, 9.5f), "soaked leaves stay at 9.5 m/s");
+        assertTrue(liftedFromLayer(1f, 17f) > 0, "soaked leaves go at 17 m/s");
         LeafSim sim = new LeafSim(new ObstacleGrid(8, 8, 0.125f), new LeafParams(), 1, 1);
         assertTrue(sim.thresholdSpeed(0.6f, 1f) > 1.7f * sim.thresholdSpeed(0.6f, 0f));
     }
@@ -72,13 +72,13 @@ class LeafSimTest {
         g.fillRect(0, 0, 8, 4, 0f, 1f, ObstacleGrid.SURFACE_ASPHALT);
         g.fillRect(8, 0, 16, 4, 0.15f, 1f, ObstacleGrid.SURFACE_CURB);
         LeafSim sim = new LeafSim(g, new LeafParams(), 256, 1);
-        sim.setWind(new UniformWind(5f, 0f));
-        for (int k = 0; k < 100; k++) sim.emit(1f + k * 0.03f, 2f, 0.3f, 0f, 0f, 0f, 0, 0f);
-        for (int s = 0; s < 600; s++) sim.step();
+        sim.setWind(new UniformWind(8.75f, 0f));
+        for (int k = 0; k < 100; k++) sim.deposit.add(8 + k % 25, 8 + k / 25 * 4, 0, 0f); // lying: a leaf in the air may clear the curb
+        for (int s = 0; s < 40 * 60; s++) sim.step();
         long atCurb = 0;
         for (int j = 0; j < 32; j++)
             for (int i = 56; i < 64; i++) atCurb += sim.deposit.count(i, j);
-        assertEquals(sim.emitted(), sim.leaves.count() + sim.deposit.total() + sim.exited());
+        assertEquals(100, sim.leaves.count() + sim.deposit.total() + sim.exited());
         assertTrue(atCurb + sim.leaves.count() >= 95, "leaves held at the curb (lying " + atCurb + ", moving "
                 + sim.leaves.count() + ", lying on the lawn or gone " + (sim.deposit.total() - atCurb + sim.exited()) + ")");
     }
