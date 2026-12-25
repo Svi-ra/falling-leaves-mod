@@ -372,6 +372,7 @@ public final class DepositGrid {
                     int k = i + j * width;
                     if (count[k] == 0) continue;
                     int w = wet[k] & 0xff;
+                    if (t == w) continue; // settled, the usual case in dry weather
                     float d = (t - w) * (t > w ? wetRate : dryRate);
                     int nw = w + (int) Math.floor(d + nextFloat());
                     wet[k] = (byte) Math.max(0, Math.min(255, nw));

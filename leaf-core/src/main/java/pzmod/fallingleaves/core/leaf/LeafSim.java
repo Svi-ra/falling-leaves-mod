@@ -58,6 +58,9 @@ public final class LeafSim {
     private int passTile;
     private int passOccupied;
     private int passDone;
+    /** Every how many passes a subcell meets the wind; its chances are as many times higher (D44). */
+    private static final int WIND_TURNS = 4;
+    private int passTurn;
     private float time;
     private int rng;
     private int variantSeq;
@@ -748,6 +751,7 @@ public final class LeafSim {
         if (passTile == 0) {
             passOccupied = d.occupiedTiles();
             passDone = 0;
+            passTurn = (passTurn + 1) % WIND_TURNS;
             creepBudget = leaves.free() / 8; // creep never takes the pool from falling leaves
         }
         int from = passTile, to = d.tiles();
@@ -774,24 +778,31 @@ public final class LeafSim {
 
     /** Lifts leaves off subcells where the surface wind beats the threshold, as sliding leaves. */
     private void remobilize(float ddt, int t0, int t1) {
+        if (leaves.free() == 0) return; // no room for a single moving leaf
         LeafParams p = params;
+        float turnDt = ddt * WIND_TURNS;
         DepositGrid d = deposit;
         float calm = calmBelow(), calm2 = calm * calm;
         boolean eddies = p.eddyRate > 0f && ambientWind > p.dryThreshold * p.eddyStart;
+        // a quarter of the subcells per pass, evenly spread; with a vehicle about also the others, for its short tail
+        boolean lifts = wind.lifts();
+        int stride = lifts ? 1 : 2, di0 = lifts ? 0 : passTurn & 1, dj0 = lifts ? 0 : passTurn >> 1;
         for (int t = t0; t < t1; t++) {
             if (d.tileCount(t) == 0) continue;
             int tx = t % d.tilesX, ty = t / d.tilesX;
             int i0 = tx * DepositGrid.TILE, j0 = ty * DepositGrid.TILE;
             int i1 = Math.min(i0 + DepositGrid.TILE, d.width), j1 = Math.min(j0 + DepositGrid.TILE, d.height);
-            for (int j = j0; j < j1; j++)
-                for (int i = i0; i < i1; i++) {
+            for (int j = j0 + dj0; j < j1; j += stride)
+                for (int i = i0 + di0; i < i1; i += stride) {
                     int c = d.count(i, j);
                     if (c == 0) continue;
                     float s = d.surface(i, j);
                     float cx = originX + (i + 0.5f) * cell, cy = originY + (j + 0.5f) * cell;
+                    float up = lifts ? wind.lift(cx, cy, s + p.surfaceProbe) : 0f;
+                    boolean turn = (i & 1) + 2 * (j & 1) == passTurn;
+                    if (!turn && up <= 0f) continue;
                     wind.sample(cx, cy, s + p.surfaceProbe, w);
                     float ws2 = w[0] * w[0] + w[1] * w[1];
-                    float up = wind.lift(cx, cy, s + p.surfaceProbe);
                     if (ws2 < calm2 && up <= 0f && !eddies) continue; // nothing below could move it
                     float ws = (float) Math.sqrt(ws2);
                     float wet = d.wetness(i, j);
@@ -800,8 +811,9 @@ public final class LeafSim {
                         stir(i, j, c, wet, (ws + p.stirGust * up) / thr - 1f, up, ddt);
                         continue;
                     }
+                    if (!turn) continue;
                     if (ws <= thr) {
-                        creep(i, j, c, s, ws, thr, ddt);
+                        creep(i, j, c, s, ws, thr, turnDt);
                         continue;
                     }
                     if (leaves.free() == 0) continue; // creep above still runs with a full pool
@@ -809,9 +821,9 @@ public final class LeafSim {
                     int di = Math.round(w[0] / ws), dj = Math.round(w[1] / ws);
                     int ni = i + di, nj = j + dj;
                     if (d.inside(ni, nj) && d.surface(ni, nj) > s + p.stepUp) continue;
-                    float expected = p.remobilizeRate * Math.min(c, p.exposedLeaves) * (ws / thr - 1f) * ddt;
+                    float expected = p.remobilizeRate * Math.min(c, p.exposedLeaves) * (ws / thr - 1f) * turnDt;
                     int n = (int) (expected + nextFloat());
-                    n = Math.min(Math.min(n, c), Math.min(p.maxReleasePerCell, leaves.free()));
+                    n = Math.min(Math.min(n, c), Math.min(p.maxReleasePerCell * WIND_TURNS, leaves.free()));
                     if (n <= 0) continue;
                     int kind = d.colour(i, j);
                     d.remove(i, j, n);

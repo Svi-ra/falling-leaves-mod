@@ -34,4 +34,22 @@ class DepositSliceTest {
         for (int j = 0; j < 40; j++)
             for (int i = 0; i < n; i++) assertEquals(0.1f, sim.deposit.wetness(i, j), 0.005f, "visited once: " + i + "," + j);
     }
+
+    /** D44: a quarter of the subcells meets the wind each pass, yet as many leaves lift as the rate says. */
+    @Test
+    void leavesLiftAtTheirRateThoughSubcellsTakeTurns() {
+        int n = 128, per = 40;
+        LeafParams p = new LeafParams();
+        LeafSim sim = new LeafSim(new ObstacleGrid(n, n, 0.125f), p, 60000, 5);
+        for (int j = 0; j < n; j++) for (int i = 0; i < n; i++) for (int k = 0; k < per; k++) sim.deposit.add(i, j, 0, 0f);
+        float threshold = sim.thresholdSpeed(sim.frictionAt(100, 100), 0f) * sim.shelterGrip(100, 100), excess = 0.2f;
+        float wind = threshold * (1f + excess);
+        sim.setWind((x, y, z, out) -> {
+            out[0] = wind;
+            out[1] = 0f;
+        });
+        for (int s = 0; s < 24; s++) sim.step(); // each subcell once
+        double expected = p.remobilizeRate * Math.min(per, p.exposedLeaves) * excess * 0.4 * n * n;
+        assertEquals(1.0, sim.released() / expected, 0.1, sim.released() + " lifted, expected " + expected);
+    }
 }

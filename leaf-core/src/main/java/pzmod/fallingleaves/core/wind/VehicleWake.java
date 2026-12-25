@@ -85,6 +85,11 @@ public final class VehicleWake implements WindSampler {
         return up * billow * (z <= FULL ? 1f : (TOP - z) / (TOP - FULL));
     }
 
+    @Override
+    public boolean lifts() {
+        return count > 0;
+    }
+
     public int count() {
         return count;
     }
