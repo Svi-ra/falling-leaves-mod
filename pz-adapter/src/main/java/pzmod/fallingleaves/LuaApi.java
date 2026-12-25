@@ -46,6 +46,9 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_options(max, lying, roofs)   -> mod options (FallingLeaves_Options.lua)
  *   FallingLeaves_footstepLeaves(n)        -> leaves on a tile from which steps sound like leaves (default 48)
  *   FallingLeaves_footstepProbe()          -> player 1's FootstepMaterial2 as FMOD gets it (tests)
+ *   FallingLeaves_stress(n)                -> keep n leaves in the air around player 1 (benchmark; 0 = off)
+ *   FallingLeaves_lod(bool)                -> level of detail by zoom: off-screen trees and leaves over the cap land directly (default on)
+ *   FallingLeaves_perf()                   -> main-thread ms, avg and max over 60 frames, wind step, longest refresh
  * </pre>
  * Lua needs the parentheses: {@code FallingLeaves_status} alone is a syntax error in the console.
  */
@@ -356,6 +359,23 @@ public final class LuaApi {
         return "options maxLeaves=" + Region.maxMoving + " lying=" + lying + " roofs=" + roofs;
     }
 
+    @LuaMethod(name = "FallingLeaves_stress", global = true)
+    public static String stress(double n) {
+        Region.stress = (int) Math.max(0, Math.min(3000, n));
+        return Region.stress == 0 ? "stress off" : "stress: keeping " + Region.stress + " leaves in the air";
+    }
+
+    @LuaMethod(name = "FallingLeaves_lod", global = true)
+    public static String lod(boolean on) {
+        Region.lodOn = on;
+        return "lod " + (on ? "on" : "off");
+    }
+
+    @LuaMethod(name = "FallingLeaves_perf", global = true)
+    public static String perf() {
+        return Perf.report(FallingLeaves.region());
+    }
+
     @LuaMethod(name = "FallingLeaves_clear", global = true)
     public static String clear() {
         FallingLeaves.clearLeaves();
@@ -366,6 +386,7 @@ public final class LuaApi {
     static String statusLine() {
         return "FallingLeaves " + FallingLeaves.VERSION + " enabled=" + FallingLeaves.enabled + " failed=" + FallingLeaves.failed
                 + (FallingLeaves.failed ? "@" + FallingLeaves.failedWhere : "") + " verbose=" + FallingLeaves.verbose
-                + " format=" + pzmod.fallingleaves.core.LeafCore.FORMAT_VERSION;
+                + " format=" + pzmod.fallingleaves.core.LeafCore.FORMAT_VERSION
+                + " hooks=render:" + LeafRender.hookCalls + ",footsteps:" + Gameplay.footstepCalls;
     }
 }

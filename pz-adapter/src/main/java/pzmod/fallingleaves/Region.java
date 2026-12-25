@@ -6,6 +6,7 @@ import java.util.Arrays;
 import zombie.GameTime;
 import zombie.ZomboidFileSystem;
 import zombie.characters.IsoPlayer;
+import zombie.core.Core;
 import zombie.erosion.ErosionMain;
 import zombie.erosion.season.ErosionSeason;
 import zombie.iso.IsoCell;
@@ -44,8 +45,13 @@ final class Region {
     static final float WIND_CELL = 0.5f;
     /** Leaves shed per second by a size-4 tree at the peak, before wind and density. */
     static final float BASE_RATE = 1.5f;
-    /** Shortest time between two obstacle refreshes (SDF + wind field), seconds. */
+    /** Shortest time between two obstacle posts to the wind field, seconds. */
     static final float REFRESH_S = 0.5f;
+    /**
+     * Main-thread time per frame for refreshing the leaves' floors, distances and shelter after the obstacles changed
+     * (D36): pieces of a chunk until this is spent, at least one.
+     */
+    static final long REFRESH_BUDGET_NS = 2_000_000L;
 
     final ObstacleGrid grid = new ObstacleGrid(SIZE, SIZE, CELL);
     final LeafSim sim;
@@ -122,8 +128,10 @@ final class Region {
     float lastApplyMs;
     int slotsReady;
 
-    private boolean dirty;
+    /** The obstacles changed since the wind field last got them. */
+    private boolean windDirty;
     private float sinceRefresh = REFRESH_S;
+    private float sinceFull = REFRESH_S;
     private int rng = 0x2545F491;
     private final float[] free = new float[2];
     private WindSnapshot snapshot;
@@ -149,6 +157,10 @@ final class Region {
     float emitRate;
     long refreshes;
     float lastRefreshMs;
+    /** Longest refresh in a frame since the world was entered (Lua FallingLeaves_stats resets nothing). */
+    float maxRefreshMs;
+    long refreshedCells;
+    long windPosts;
 
     // dev overrides (Lua)
     static volatile boolean windForced;
@@ -162,6 +174,42 @@ final class Region {
     static volatile float serverDensity = 1f;
     /** Sandbox RotSpeed: × on rot and browning speed; 0 = leaves never rot. */
     static volatile float rotSpeed = 1f;
+    /** Mean sinking speed of a leaf in calm air, m/s (docs/SIM_BASELINE.md: 1.33), for {@link #emitLeaf} direct. */
+    static final float FALL_SPEED = 1.33f;
+    /** Lua FallingLeaves_lod: level of detail by zoom (D37) on / off. */
+    static volatile boolean lodOn = true;
+    /** Margin around the screen within which trees shed leaves into the air, metres (leaves drift into view). */
+    static final float LOD_MARGIN_M = 8f;
+    /** Zoom up to which the full {@link #maxMoving} fly; farther out the cap falls as 1/zoom, to {@link #LOD_MIN}. */
+    static final float LOD_FULL_ZOOM = 1.25f;
+    static final float LOD_MIN = 0.4f;
+    /** This frame: radius around the player within which trees shed into the air, and the cap of moving leaves. */
+    float lodRadius = Float.MAX_VALUE;
+    int lodCap = 3000;
+    /** Leaves laid straight onto the ground by the LOD so far. */
+    long laidDirect;
+
+    /** {@link #lodRadius} and {@link #lodCap} from player 1's view (zoom, screen size, split screen). */
+    private void lod() {
+        int cap = maxMoving;
+        if (!lodOn) {
+            lodRadius = Float.MAX_VALUE;
+            lodCap = cap;
+            return;
+        }
+        Core core = Core.getInstance();
+        float zoom = core.getZoom(0);
+        float w = core.getScreenWidth(), h = core.getScreenHeight();
+        if (IsoPlayer.numPlayers > 1) w /= 2;
+        if (IsoPlayer.numPlayers > 2) h /= 2;
+        // a world circle of radius R is an ellipse of semi-axes 64·√2·R by 32·√2·R pixels (zoom 1): cover the screen
+        float ax = 0.5f * w * zoom / 90.51f, ay = 0.5f * h * zoom / 45.25f;
+        lodRadius = (float) Math.sqrt(ax * ax + ay * ay) + LOD_MARGIN_M;
+        lodCap = zoom <= LOD_FULL_ZOOM ? cap : Math.round(cap * Math.max(LOD_MIN, LOD_FULL_ZOOM / zoom));
+    }
+
+    /** Lua FallingLeaves_stress: leaves kept in the air for a benchmark (0 = off). */
+    static volatile int stress;
     /** Mod option: moving leaves at most (the particle pool holds 3000). */
     static volatile int maxMoving = 3000;
     private static final float ROT_HALF_LIFE_DAYS = new LeafParams().rotHalfLifeDays;
@@ -193,7 +241,10 @@ final class Region {
         float dt = GameTime.isGamePaused() ? 0f : Math.min(0.1f, GameTime.getInstance().getRealworldSecondsSinceLastUpdate());
         scanChunks();
         sinceRefresh += Math.max(dt, 1f / 60f);
-        if (dirty && sinceRefresh >= REFRESH_S) refresh();
+        sinceFull += Math.max(dt, 1f / 60f);
+        // a full recompute (load, teleport) at most every REFRESH_S while chunks keep streaming in, as before D36
+        if (sim.pendingObstacles() > 0 && (sinceFull >= REFRESH_S || !sim.pendingIsLarge())) refresh();
+        if (windDirty && sim.pendingObstacles() == 0 && sinceRefresh >= REFRESH_S) postWind();
 
         environment();
         applyRotSpeed();
@@ -516,8 +567,8 @@ final class Region {
         sim.scroll(dcx * CHUNK * SUB, dcy * CHUNK * SUB);
         originCX = wantX;
         originCY = wantY;
-        remapSlots(dcx, dcy);
-        dirty = true;
+        remapSlots(dcx, dcy); // sim.scroll marked the seams
+        windDirty = true;
         FallingLeaves.debug("region scrolled by " + dcx + "," + dcy + " chunks to " + originCX + "," + originCY);
     }
 
@@ -536,7 +587,8 @@ final class Region {
         Arrays.fill(loadedData, null);
         Arrays.fill(baseReady, false);
         snapshot = null;
-        dirty = true;
+        sim.markObstacles(0, 0, SIZE, SIZE);
+        windDirty = true;
         FallingLeaves.debug("region placed at chunk " + cx + "," + cy);
     }
 
@@ -644,13 +696,15 @@ final class Region {
                 tile.write(grid, i0 + x * SUB, j0 + y * SUB);
             }
         stampVehicles(wx0, wy0, i0, j0);
-        dirty = true;
+        sim.markObstacles(i0, j0, i0 + CHUNK * SUB, j0 + CHUNK * SUB);
+        windDirty = true;
     }
 
     private void clearSlot(int i0, int j0) {
         for (int j = j0; j < j0 + CHUNK * SUB; j++)
             for (int i = i0; i < i0 + CHUNK * SUB; i++) grid.set(i, j, 0f, 1f, ObstacleGrid.SURFACE_GROUND);
-        dirty = true;
+        sim.markObstacles(i0, j0, i0 + CHUNK * SUB, j0 + CHUNK * SUB);
+        windDirty = true;
     }
 
     /** Pose of the vehicles overlapping chunk (wx0, wy0), quantised to 0.1 m, so a moved vehicle restamps the chunk. */
@@ -712,15 +766,24 @@ final class Region {
         return (bx - ax) * (py - ay) - (by - ay) * (px - ax);
     }
 
+    /** Floors, distances and shelter around what changed, within the frame budget (D36). */
     private void refresh() {
+        if (sim.pendingIsLarge()) sinceFull = 0f;
         long t0 = System.nanoTime();
-        sim.obstaclesChanged();
-        for (int s = 0; s < SLOTS; s++) baseReady[s] = scanned[s];
-        worker.postObstacles(grid, sim.originX(), sim.originY());
-        lastRefreshMs = (System.nanoTime() - t0) / 1e6f;
+        refreshedCells += sim.refreshObstacles(REFRESH_BUDGET_NS);
+        float ms = (System.nanoTime() - t0) / 1e6f;
+        lastRefreshMs = ms;
+        if (ms > maxRefreshMs) maxRefreshMs = ms;
         refreshes++;
-        dirty = false;
+        if (sim.pendingObstacles() == 0)
+            for (int s = 0; s < SLOTS; s++) baseReady[s] = scanned[s];
+    }
+
+    private void postWind() {
+        worker.postObstacles(grid, sim.originX(), sim.originY());
+        windDirty = false;
         sinceRefresh = 0f;
+        windPosts++;
     }
 
     // ---------------------------------------------------------------- client cache (Stage 7, D32)
@@ -787,7 +850,7 @@ final class Region {
 
     /** The chunk's floor is in the deposit grid, and so are its neighbours' trees and floors (or waited long enough). */
     private boolean canApply(int s) {
-        if (!baseReady[s] || dirty) return false;
+        if (!baseReady[s] || sim.pendingObstacles() > 0) return false;
         if (waited[s] >= NEIGHBOUR_WAIT_S) return true;
         int sx = s % CHUNKS, sy = s / CHUNKS;
         for (int dy = -1; dy <= 1; dy++)
@@ -964,7 +1027,9 @@ final class Region {
         float dens = density * serverDensity;
         if (season == LeafFall.AUTUMN && dens > 0f) {
             float windBoost = 1f + 0.15f * windSpeed;
-            int cap = maxMoving;
+            lod();
+            int cap = lodCap;
+            float px = playerX, py = playerY, r2 = lodRadius * lodRadius;
             for (int s = 0; s < SLOTS; s++) {
                 int n = treeCount[s];
                 for (int k = 0; k < n; k++) {
@@ -977,24 +1042,51 @@ final class Region {
                     float rate = BASE_RATE * in * (0.5f + 0.125f * size) * windBoost * dens;
                     total += rate;
                     treeAcc[t] += rate * dt;
+                    float dx = treeX[t] - px, dy = treeY[t] - py;
+                    boolean seen = dx * dx + dy * dy <= r2;
                     while (treeAcc[t] >= 1f) {
                         treeAcc[t] -= 1f;
-                        if (sim.leaves.count() < cap) emitLeaf(treeX[t], treeY[t], size, ph);
+                        if (seen && sim.leaves.count() < cap) emitLeaf(treeX[t], treeY[t], size, ph, false);
+                        else emitLeaf(treeX[t], treeY[t], size, ph, true);
                     }
                 }
             }
         }
         treesActive = active;
         emitRate = total;
+        stressEmit();
     }
 
-    private void emitLeaf(float tx, float ty, int size, float phase) {
+    /**
+     * Lua FallingLeaves_stress (benchmark, plan Stage 9): tops the leaves in the air up to {@link #stress}, released
+     * 3–8 m up anywhere within 24 m of the player, at most 300 a frame, whatever the season.
+     */
+    private void stressEmit() {
+        int want = Math.min(stress, sim.leaves.capacity);
+        for (int k = 0; k < 300 && sim.leaves.count() < want; k++) {
+            float a = nextFloat() * 6.2831855f, d = 24f * (float) Math.sqrt(nextFloat());
+            float x = playerX + d * (float) Math.cos(a), y = playerY + d * (float) Math.sin(a);
+            sim.emit(x, y, 3f + 5f * nextFloat(), 0f, 0f, 0f, (int) (nextFloat() * 255f), 0f); // in a wall: skipped
+        }
+    }
+
+    /**
+     * One leaf off a tree: into the air, or with {@code direct} straight onto the ground where its fall would end on
+     * average — under the crown, carried downwind for the time it takes to fall ({@link #FALL_SPEED}) — LOD, D37.
+     */
+    private void emitLeaf(float tx, float ty, int size, float phase, boolean direct) {
         float r = 0.8f + 0.3f * size;
         float a = nextFloat() * 6.2831855f, d = r * (float) Math.sqrt(nextFloat());
         float h = 2f + 0.7f * size;
         float z = h * (0.55f + 0.45f * nextFloat());
         int kind = LeafFall.colour(phase, nextFloat());
-        sim.emit(tx + d * (float) Math.cos(a), ty + d * (float) Math.sin(a), z, 0f, 0f, 0f, kind, rain > 0.05f ? 1f : 0f);
+        float x = tx + d * (float) Math.cos(a), y = ty + d * (float) Math.sin(a), wet = rain > 0.05f ? 1f : 0f;
+        if (!direct) {
+            sim.emit(x, y, z, 0f, 0f, 0f, kind, wet);
+            return;
+        }
+        float fall = z / FALL_SPEED;
+        if (sim.lay(x + windX * fall, y + windY * fall, kind, wet)) laidDirect++;
     }
 
     /**

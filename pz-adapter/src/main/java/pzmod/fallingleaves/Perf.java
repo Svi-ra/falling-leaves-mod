@@ -1,0 +1,64 @@
+package pzmod.fallingleaves;
+
+import java.util.Locale;
+
+/**
+ * Main-thread cost per frame over the last {@link #N} frames (plan §4, Stage 9): the simulation frame (Lua tick) and
+ * the leaf drawing (render hook), with averages and maxima, plus the wind thread's step and the longest obstacle
+ * refresh since the last report. Read by {@code FallingLeaves_perf()} and the overlay. Main thread only.
+ */
+final class Perf {
+    static final int N = 60;
+    private static final float[] sim = new float[N];
+    private static final float[] fill = new float[N];
+    private static int simAt;
+    private static int fillAt;
+    private static long frames;
+
+    private Perf() {}
+
+    static void sim(float ms) {
+        sim[simAt] = ms;
+        simAt = (simAt + 1) % N;
+        frames++;
+    }
+
+    static void fill(float ms) {
+        fill[fillAt] = ms;
+        fillAt = (fillAt + 1) % N;
+    }
+
+    static float avg(float[] a) {
+        float s = 0f;
+        for (float v : a) s += v;
+        return s / a.length;
+    }
+
+    static float max(float[] a) {
+        float m = 0f;
+        for (float v : a) m = Math.max(m, v);
+        return m;
+    }
+
+    static float simAvg() { return avg(sim); }
+    static float simMax() { return max(sim); }
+    static float fillAvg() { return avg(fill); }
+    static float fillMax() { return max(fill); }
+
+    static long frames() {
+        return frames;
+    }
+
+    /** One line for tests and the budget table of plan §4; resets the refresh maximum. */
+    static String report(Region r) {
+        float refreshMax = r == null ? 0f : r.maxRefreshMs;
+        if (r != null) r.maxRefreshMs = 0f;
+        return String.format(Locale.ROOT,
+                "simAvg=%.3f simMax=%.3f fillAvg=%.3f fillMax=%.3f mainAvg=%.3f windStepMs=%.2f refreshMaxMs=%.2f"
+                        + " moving=%d lying=%d quads=%d tileQuads=%d meshQuads=%d lodRadius=%.1f lodCap=%d laidDirect=%d frames=%d",
+                simAvg(), simMax(), fillAvg(), fillMax(), simAvg() + fillAvg(), r == null ? 0f : r.worker.stepMs,
+                refreshMax, r == null ? 0 : r.sim.leaves.count(), r == null ? 0 : r.sim.deposit.total(),
+                LeafRender.lastQuads, LeafRender.lastTiles, LeafRender.lastMesh, r == null ? 0f : Math.min(999f, r.lodRadius),
+                r == null ? 0 : r.lodCap, r == null ? 0 : r.laidDirect, frames);
+    }
+}

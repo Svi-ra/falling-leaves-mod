@@ -138,6 +138,11 @@ final class Carpets {
         int mask;
         long seenFrame = Long.MIN_VALUE;
         float bakedAt;
+        /**
+         * The pile mesh found no thick subcell at {@link #scanStamp} {@code == meshNoneAt} (D38): skipped until the
+         * deposit under the tile or its margin changes (the scan bumps the stamp, also when the region scrolled).
+         */
+        int meshNoneAt = -1;
 
         boolean is(int tx, int ty, int lv) {
             return wtx == tx && wty == ty && level == lv;

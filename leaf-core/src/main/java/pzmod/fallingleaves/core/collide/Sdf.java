@@ -17,6 +17,7 @@ public final class Sdf {
     public final int width;
     public final int height;
     private float cell = 1f;
+    private float cap = Float.POSITIVE_INFINITY;
 
     private final float[] distance;
     private final float[] squared;
@@ -47,27 +48,105 @@ public final class Sdf {
      * fences, hedges) count as solid too — for leaves, which a fence catches although the wind passes through it.
      */
     public void compute(ObstacleGrid grid, float minHeight, boolean porousSolid) {
+        check(grid);
+        cell = grid.cell;
+        solve(grid, minHeight, porousSolid, 0, 0, width, height, 0, 0, width, height);
+    }
+
+    /**
+     * Distances are clamped to ±{@code metres} from now on (infinite by default). Needed for {@link #update}: with a
+     * cap, a change of the obstacles moves the distances only within {@code metres} of it. Takes effect at the next
+     * {@link #compute}.
+     */
+    public void setCap(float metres) {
+        cap = metres > 0f ? metres : Float.POSITIVE_INFINITY;
+    }
+
+    public float cap() {
+        return cap;
+    }
+
+    /** Subcells around a change whose capped distance can move with it (cap in subcells, rounded up, plus one). */
+    public int reach(float cellSize) {
+        return Float.isInfinite(cap) ? Integer.MAX_VALUE / 4 : (int) Math.ceil(cap / cellSize) + 1;
+    }
+
+    /**
+     * After the obstacles changed only in subcells {@code [i0, i1) × [j0, j1)}: recomputes the distances that can have
+     * moved — that rectangle widened by {@link #reach} — from a window widened once more. Exactly what {@link #compute}
+     * would give with the same cap (DECISIONS D36); without a cap it is {@link #compute}. No allocation.
+     */
+    public void update(ObstacleGrid grid, float minHeight, boolean porousSolid, int i0, int j0, int i1, int j1) {
+        check(grid);
+        cell = grid.cell;
+        int m = reach(cell);
+        if (m >= width && m >= height) {
+            solve(grid, minHeight, porousSolid, 0, 0, width, height, 0, 0, width, height);
+            return;
+        }
+        int ri0 = Math.max(0, i0 - m), rj0 = Math.max(0, j0 - m);
+        int ri1 = Math.min(width, i1 + m), rj1 = Math.min(height, j1 + m);
+        if (ri0 >= ri1 || rj0 >= rj1) return;
+        int wi0 = Math.max(0, ri0 - m), wj0 = Math.max(0, rj0 - m);
+        int wi1 = Math.min(width, ri1 + m), wj1 = Math.min(height, rj1 + m);
+        solve(grid, minHeight, porousSolid, wi0, wj0, wi1, wj1, ri0, rj0, ri1, rj1);
+    }
+
+    /**
+     * Moves the distances with the grid (window scrolled by {@code (di, dj)}, as {@link ObstacleGrid#shift}); what
+     * scrolled in is "far" until the next {@link #update} over it. No allocation.
+     */
+    public void shift(int di, int dj) {
+        if (di == 0 && dj == 0) return;
+        float open = Float.isInfinite(cap) ? FAR : cap;
+        boolean fwdJ = dj >= 0, fwdI = di >= 0;
+        for (int jj = 0; jj < height; jj++) {
+            int j = fwdJ ? jj : height - 1 - jj, sj = j + dj;
+            for (int ii = 0; ii < width; ii++) {
+                int i = fwdI ? ii : width - 1 - ii, si = i + di;
+                distance[i + j * width] = si < 0 || sj < 0 || si >= width || sj >= height ? open : distance[si + sj * width];
+            }
+        }
+    }
+
+    private void check(ObstacleGrid grid) {
         if (grid.width != width || grid.height != height)
             throw new IllegalArgumentException("grid " + grid.width + "x" + grid.height + " vs sdf " + width + "x" + height);
-        cell = grid.cell;
+    }
+
+    /**
+     * Distances of the subcells in {@code [ri0, ri1) × [rj0, rj1)} from the obstacles in the window
+     * {@code [wi0, wi1) × [wj0, wj1)} (which contains it).
+     */
+    private void solve(ObstacleGrid grid, float minHeight, boolean porousSolid, int wi0, int wj0, int wi1, int wj1,
+                       int ri0, int rj0, int ri1, int rj1) {
+        float c = cell, top = cap;
+        boolean capped = !Float.isInfinite(top);
         // outside: squared distance (in subcells) from every subcell centre to the nearest blocking centre
-        for (int j = 0; j < height; j++)
-            for (int i = 0; i < width; i++)
+        for (int j = wj0; j < wj1; j++)
+            for (int i = wi0; i < wi1; i++)
                 squared[i + j * width] = solid(grid, i, j, minHeight, porousSolid) ? 0f : INF;
-        transform2d();
-        for (int k = 0; k < squared.length; k++)
-            distance[k] = squared[k] >= INF ? FAR : (squared[k] == 0f ? 0f : (float) Math.sqrt(squared[k]) - 0.5f);
+        transform2d(wi0, wj0, wi1, wj1);
+        for (int j = rj0; j < rj1; j++)
+            for (int i = ri0; i < ri1; i++) {
+                int k = i + j * width;
+                float q = squared[k];
+                float v = q == 0f ? 0f : (q >= INF ? FAR : ((float) Math.sqrt(q) - 0.5f) * c);
+                distance[k] = capped && v > top ? top : v;
+            }
         // inside: distance from blocking centres to the nearest open centre, stored negative
-        for (int j = 0; j < height; j++)
-            for (int i = 0; i < width; i++)
+        for (int j = wj0; j < wj1; j++)
+            for (int i = wi0; i < wi1; i++)
                 squared[i + j * width] = solid(grid, i, j, minHeight, porousSolid) ? INF : 0f;
-        transform2d();
-        for (int k = 0; k < squared.length; k++) {
-            if (distance[k] == 0f)
-                distance[k] = squared[k] >= INF ? -FAR : -((float) Math.sqrt(squared[k]) - 0.5f);
-            if (distance[k] != FAR && distance[k] != -FAR)
-                distance[k] *= cell;
-        }
+        transform2d(wi0, wj0, wi1, wj1);
+        for (int j = rj0; j < rj1; j++)
+            for (int i = ri0; i < ri1; i++) {
+                int k = i + j * width;
+                if (distance[k] != 0f) continue;
+                float q = squared[k];
+                float v = q >= INF ? -FAR : -((float) Math.sqrt(q) - 0.5f) * c;
+                distance[k] = capped && v < -top ? -top : v;
+            }
     }
 
     private static boolean solid(ObstacleGrid grid, int i, int j, float minHeight, boolean porousSolid) {
@@ -109,17 +188,18 @@ public final class Sdf {
         }
     }
 
-    private void transform2d() {
-        for (int i = 0; i < width; i++) {
-            for (int j = 0; j < height; j++) f[j] = squared[i + j * width];
-            transform1d(height);
-            for (int j = 0; j < height; j++) squared[i + j * width] = d[j];
+    private void transform2d(int i0, int j0, int i1, int j1) {
+        int h = j1 - j0, w = i1 - i0;
+        for (int i = i0; i < i1; i++) {
+            for (int j = 0; j < h; j++) f[j] = squared[i + (j + j0) * width];
+            transform1d(h);
+            for (int j = 0; j < h; j++) squared[i + (j + j0) * width] = d[j];
         }
-        for (int j = 0; j < height; j++) {
-            int row = j * width;
-            System.arraycopy(squared, row, f, 0, width);
-            transform1d(width);
-            System.arraycopy(d, 0, squared, row, width);
+        for (int j = j0; j < j1; j++) {
+            int row = j * width + i0;
+            System.arraycopy(squared, row, f, 0, w);
+            transform1d(w);
+            System.arraycopy(d, 0, squared, row, w);
         }
     }
 

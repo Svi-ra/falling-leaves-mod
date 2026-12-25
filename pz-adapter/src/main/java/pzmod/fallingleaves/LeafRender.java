@@ -146,6 +146,7 @@ final class LeafRender {
             d.reset();
             fill(r, playerIndex, d);
             fillMs = (System.nanoTime() - t0) / 1e6f;
+            Perf.fill(fillMs);
             if (d.count == 0 && d.tileCount == 0 && d.meshCount == 0 && d.jobs == 0) {
                 release(d);
                 return;
@@ -500,6 +501,20 @@ final class LeafRender {
     private static void pileMesh(LeafDrawer d, DepositGrid g, float ox, float oy, float unit, Carpets.Entry e,
                                  IsoCell cell, int playerIndex, float offX, float offY, float x0, float x1, float y0,
                                  float y1, float bias, float shade) {
+        if (e.meshNoneAt == e.scanStamp) return;
+        int thick = 0;
+        try {
+            thick = pileMeshTile(d, g, ox, oy, unit, e, cell, playerIndex, offX, offY, x0, x1, y0, y1, bias, shade);
+        } finally {
+            e.meshNoneAt = thick == 0 ? e.scanStamp : -1;
+        }
+    }
+
+    /** Returns the subcells thick enough for the mesh, on screen or not (0: the tile has no pile). */
+    private static int pileMeshTile(LeafDrawer d, DepositGrid g, float ox, float oy, float unit, Carpets.Entry e,
+                                    IsoCell cell, int playerIndex, float offX, float offY, float x0, float x1, float y0,
+                                    float y1, float bias, float shade) {
+        int thick = 0;
         float c = g.cell;
         float tx = e.wtx * Carpets.TILE_M, ty = e.wty * Carpets.TILE_M, plane = Carpets.planeZ(e.level);
         int gi0 = Math.round((tx - ox) / c), gj0 = Math.round((ty - oy) / c);
@@ -528,7 +543,8 @@ final class LeafRender {
                                 if (g.inside(i + ni, j + nj) && onPlane(g, i + ni, j + nj, e.level))
                                     peak = Math.max(peak, g.count(i + ni, j + nj));
                         if (peak < minCount) continue;
-                        if (d.meshCount >= d.meshCapacity) return;
+                        thick++;
+                        if (d.meshCount >= d.meshCapacity) return thick;
                         float wx0 = ox + i * c, wy0 = oy + j * c;
                         // corners: top (i, j), right (i+1, j), bottom (i+1, j+1), left (i, j+1)
                         for (int k = 0; k < 4; k++) {
@@ -566,6 +582,7 @@ final class LeafRender {
                         if (!hidden) d.meshCount++;
                     }
             }
+        return thick;
     }
 
     private static boolean onPlane(DepositGrid g, int i, int j, int level) {

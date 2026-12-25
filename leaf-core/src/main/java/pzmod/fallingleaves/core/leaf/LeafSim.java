@@ -63,6 +63,13 @@ public final class LeafSim {
     private long released;
     private long crept;
     private int creepBudget;
+    /** Obstacle changes not yet refreshed: rectangles {@code i0, j0, i1, j1} (D36). */
+    static final int MAX_DIRTY = 16;
+    /** Side of the pieces {@link #refreshObstacles(long)} works in, subcells (a chunk). */
+    public static final int PIECE = 64;
+    private final int[] dirty = new int[(MAX_DIRTY + 2) * 4];
+    private final int[] scratchDirty = new int[(MAX_DIRTY + 2) * 4];
+    private int dirtyCount;
 
     public LeafSim(ObstacleGrid obstacles, LeafParams params, int capacity, int seed) {
         this.obstacles = obstacles;
@@ -73,15 +80,139 @@ public final class LeafSim {
         deposit = new DepositGrid(obstacles.width, obstacles.height, cell, params.leafLayer, seed ^ 0x6a09e667);
         sdf = new Sdf(obstacles.width, obstacles.height);
         shelter = new ShelterMap(obstacles.width, obstacles.height);
+        // distances matter up to the eddy pull at walls (D31) and a step beyond for its gradient (D36)
+        sdf.setCap(params.attractRadius + 2f * cell);
         rng = seed * 0x9E3779B9 | 1;
         obstaclesChanged();
     }
 
-    /** Recomputes what depends on the obstacles (call after changing the grid). */
+    /** Recomputes what depends on the obstacles everywhere (call after changing much of the grid). */
     public void obstaclesChanged() {
         sdf.compute(obstacles, 0.01f, true);
         deposit.setBase(obstacles);
         shelter.compute(deposit, params.shelterRadius, params.stepUp);
+        dirtyCount = 0;
+    }
+
+    /**
+     * The obstacles changed in subcells {@code [i0, i1) × [j0, j1)}: remembered until {@link #refreshObstacles}
+     * (DECISIONS D36). Overlapping or nearby rectangles are merged; past {@link #MAX_DIRTY} all of them are.
+     */
+    public void markObstacles(int i0, int j0, int i1, int j1) {
+        i0 = Math.max(0, i0);
+        j0 = Math.max(0, j0);
+        i1 = Math.min(obstacles.width, i1);
+        j1 = Math.min(obstacles.height, j1);
+        if (i0 >= i1 || j0 >= j1) return;
+        int gap = 2 * sdf.reach(cell); // windows that would overlap anyway are done as one
+        for (int k = 0; k < dirtyCount; k++) {
+            int o = k * 4;
+            if (i0 <= dirty[o + 2] + gap && dirty[o] <= i1 + gap && j0 <= dirty[o + 3] + gap && dirty[o + 1] <= j1 + gap) {
+                i0 = Math.min(i0, dirty[o]);
+                j0 = Math.min(j0, dirty[o + 1]);
+                i1 = Math.max(i1, dirty[o + 2]);
+                j1 = Math.max(j1, dirty[o + 3]);
+                removeDirty(k);
+                markObstacles(i0, j0, i1, j1);
+                return;
+            }
+        }
+        if (dirtyCount >= MAX_DIRTY) {
+            for (int k = 0; k < dirtyCount; k++) {
+                int o = k * 4;
+                i0 = Math.min(i0, dirty[o]);
+                j0 = Math.min(j0, dirty[o + 1]);
+                i1 = Math.max(i1, dirty[o + 2]);
+                j1 = Math.max(j1, dirty[o + 3]);
+            }
+            dirtyCount = 0;
+        }
+        int o = dirtyCount++ * 4;
+        dirty[o] = i0;
+        dirty[o + 1] = j0;
+        dirty[o + 2] = i1;
+        dirty[o + 3] = j1;
+    }
+
+    private void removeDirty(int k) {
+        System.arraycopy(dirty, (k + 1) * 4, dirty, k * 4, (dirtyCount - k - 1) * 4);
+        dirtyCount--;
+    }
+
+    /** Rectangles waiting for {@link #refreshObstacles}. */
+    public int pendingObstacles() {
+        return dirtyCount;
+    }
+
+    /**
+     * Recomputes the floors, distances and shelter around the rectangles given to {@link #markObstacles} — the same
+     * result as {@link #obstaclesChanged}, at the cost of the changed part only. Returns the subcells recomputed.
+     */
+    public long refreshObstacles() {
+        return refreshObstacles(Long.MAX_VALUE);
+    }
+
+    /**
+     * {@link #refreshObstacles()} spread over frames: works in pieces of at most {@link #PIECE} × {@link #PIECE}
+     * subcells until {@code budgetNs} has passed (at least one piece); the rest stays pending. When the pending work
+     * would cost more than most of a full recompute (load, teleport), does that instead, at once.
+     */
+    public long refreshObstacles(long budgetNs) {
+        if (dirtyCount == 0) return 0;
+        long t0 = System.nanoTime();
+        int w = obstacles.width, h = obstacles.height;
+        if (pendingIsLarge()) {
+            obstaclesChanged();
+            return (long) w * h;
+        }
+        long n = 0;
+        int piece = budgetNs == Long.MAX_VALUE ? Integer.MAX_VALUE / 2 : PIECE; // no budget: whole rectangles
+        do {
+            int i0 = dirty[0], j0 = dirty[1], i1 = Math.min(dirty[2], i0 + piece), j1 = Math.min(dirty[3], j0 + piece);
+            sdf.update(obstacles, 0.01f, true, i0, j0, i1, j1);
+            deposit.setBase(obstacles, i0, j0, i1, j1);
+            shelter.update(deposit, params.shelterRadius, params.stepUp, i0, j0, i1, j1);
+            n += (long) (i1 - i0) * (j1 - j0);
+            // the piece leaves the rest of the first rectangle: the row to its right, then the rows below
+            if (i1 < dirty[2]) {
+                dirty[0] = i1;
+                if (j1 < dirty[3]) addDirty(i0, j1, dirty[2], dirty[3]);
+                dirty[3] = j1;
+            } else if (j1 < dirty[3]) {
+                dirty[1] = j1;
+            } else {
+                removeDirty(0);
+            }
+        } while (dirtyCount > 0 && System.nanoTime() - t0 < budgetNs);
+        return n;
+    }
+
+    /**
+     * The pending work would cost more than most of a full recompute (load, teleport): the next
+     * {@link #refreshObstacles} does a full one.
+     */
+    public boolean pendingIsLarge() {
+        int m = sdf.reach(cell), w = obstacles.width, h = obstacles.height;
+        long cost = 0;
+        for (int k = 0; k < dirtyCount; k++) {
+            int o = k * 4;
+            cost += (long) (Math.min(w, dirty[o + 2] + 2 * m) - Math.max(0, dirty[o] - 2 * m))
+                    * (Math.min(h, dirty[o + 3] + 2 * m) - Math.max(0, dirty[o + 1] - 2 * m));
+        }
+        return cost * 5 >= (long) w * h * 3;
+    }
+
+    /** Appends a rectangle without merging (a remainder of one already merged); room is kept for it. */
+    private void addDirty(int i0, int j0, int i1, int j1) {
+        if (dirtyCount == MAX_DIRTY + 1) {
+            markObstacles(i0, j0, i1, j1);
+            return;
+        }
+        int o = dirtyCount++ * 4;
+        dirty[o] = i0;
+        dirty[o + 1] = j0;
+        dirty[o + 2] = i1;
+        dirty[o + 3] = j1;
     }
 
     /** World metres of the grids' corner. */
@@ -93,8 +224,9 @@ public final class LeafSim {
     /**
      * Moves the region by whole subcells (it follows the player): the origin advances by {@code (di, dj)·cell},
      * obstacles and lying leaves keep their world positions, and what leaves the region — moving leaves and deposit
-     * subcells — counts as {@link #exited}. Subcells that scrolled in are open ground: fill them in {@link #obstacles}
-     * and call {@link #obstaclesChanged} afterwards. No allocation.
+     * subcells — counts as {@link #exited}. Floors, distances and shelter move along. Subcells that scrolled in are
+     * open ground: fill them in {@link #obstacles}, {@link #markObstacles} them and {@link #refreshObstacles}. No
+     * allocation.
      */
     public void scroll(int di, int dj) {
         if (di == 0 && dj == 0) return;
@@ -102,12 +234,42 @@ public final class LeafSim {
         originY += dj * cell;
         obstacles.shift(di, dj);
         exited += deposit.shift(di, dj);
+        sdf.shift(di, dj);
+        shelter.shift(di, dj);
+        // pending rectangles move along (re-marked, so they are clipped and merged)
+        int w = obstacles.width, h = obstacles.height;
+        int pending = dirtyCount;
+        System.arraycopy(dirty, 0, scratchDirty, 0, pending * 4);
+        dirtyCount = 0;
+        for (int k = 0; k < pending; k++) {
+            int o = k * 4;
+            markObstacles(scratchDirty[o] - di, scratchDirty[o + 1] - dj, scratchDirty[o + 2] - di, scratchDirty[o + 3] - dj);
+        }
+        // what scrolled in is open ground, already right far from the old content; only distances and shelter
+        // within reach of the seam, and of the edge the content scrolled out of, can be wrong: one line each
+        if (Math.abs(di) >= w || Math.abs(dj) >= h) {
+            markObstacles(0, 0, w, h);
+        } else {
+            if (di != 0) {
+                int seam = di > 0 ? w - di : -di;
+                markObstacles(seam - 1, 0, seam + 1, h);
+                markObstacles(di > 0 ? 0 : w - 1, 0, di > 0 ? 1 : w, h);
+            }
+            if (dj != 0) {
+                int seam = dj > 0 ? h - dj : -dj;
+                markObstacles(0, seam - 1, w, seam + 1);
+                markObstacles(0, dj > 0 ? 0 : h - 1, w, dj > 0 ? 1 : h);
+            }
+        }
         LeafParticles L = leaves;
         for (int i = L.count() - 1; i >= 0; i--) {
             int ci = cellX(L.x[i]), cj = cellY(L.y[i]);
             if (!deposit.inside(ci, cj)) exit(i);
         }
     }
+
+    /** For tests: the distance field the leaves collide with. */
+    Sdf sdf() { return sdf; }
 
     public float originX() { return originX; }
     public float originY() { return originY; }
@@ -193,6 +355,19 @@ public final class LeafSim {
         float s = deposit.surface(i, j);
         if (obstacles.obstacleHeight(i, j) > z) z = s;
         if (spawn(x, y, Math.max(z, s), vx, vy, vz, kind, wet, LeafParticles.FLYING) < 0) return false;
+        emitted++;
+        return true;
+    }
+
+    /**
+     * Level of detail (plan §4, D37): a leaf that would fall where nobody sees it, or over the cap of moving leaves,
+     * goes straight into the deposit at {@code (x, y)} — where its flight would have ended on average — and settles
+     * there as a landed leaf does (layer growth, D31). Counts as emitted; false where there is no floor (nothing laid).
+     */
+    public boolean lay(float x, float y, int kind, float wet) {
+        int i = cellX(x), j = cellY(y);
+        if (!deposit.inside(i, j) || !deposit.hasFloor(i, j)) return false;
+        if (!deposit.addSettled(i, j, kind, wet, params.settleLeaves, params.settleHops, params.cliffDrop)) return false;
         emitted++;
         return true;
     }
@@ -635,7 +810,9 @@ public final class LeafSim {
         float rate = (float) Math.sqrt(px * px + py * py);
         if (rate <= 0f || creepBudget <= 0) return;
         float expected = rate * Math.min(c, p.exposedLeaves) * ddt;
+        // the budget was set at the start of the pass; lifting earlier in the same pass may have filled the pool
         int n = Math.min(Math.min((int) (expected + nextFloat()), c), Math.min(p.maxReleasePerCell, creepBudget));
+        n = Math.min(n, leaves.free());
         if (n <= 0) return;
         // the leaf must be able to slide that way: not into a wall or up a step
         float ux = px / rate, uy = py / rate;
@@ -655,6 +832,10 @@ public final class LeafSim {
         for (int k = 0; k < n; k++) {
             float px0 = cx + (nextFloat() - 0.5f) * 0.9f * cell, py0 = cy + (nextFloat() - 0.5f) * 0.9f * cell;
             int q = spawn(px0, py0, z, 0f, 0f, 0f, kind, wet, LeafParticles.SLIDING);
+            if (q < 0) { // cannot happen after the clamp above; never lose the leaf
+                d.add(i, j, kind, wet);
+                continue;
+            }
             float a = (nextFloat() - 0.5f) * 0.6f; // ±17° spread
             float ca = (float) Math.cos(a), sa = (float) Math.sin(a);
             float run = p.creepDistMin + (p.creepDistMax - p.creepDistMin) * nextFloat();

@@ -34,6 +34,7 @@ final class Gameplay {
      * wins. Players and zombies alike; costs one tile lookup when the tile holds no leaves.
      */
     static float onFootstepMaterial(Object parameter, float value) {
+        footstepCalls++;
         if (value != 0f || !footsteps || !FallingLeaves.active()) return value;
         Region r = FallingLeaves.region();
         if (r == null) return value;
@@ -48,6 +49,8 @@ final class Gameplay {
 
     /** Times a footstep parameter was turned into leaves (stats, tests). */
     static volatile long footstepHits;
+    /** Calls of the footstep hook at all (hook watch, status line). */
+    static volatile long footstepCalls;
 
     /**
      * Test probe (Lua FallingLeaves_footstepProbe): runs the first player's own {@code ParameterFootstepMaterial2}

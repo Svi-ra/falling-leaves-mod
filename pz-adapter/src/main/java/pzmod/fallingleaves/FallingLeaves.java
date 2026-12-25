@@ -61,9 +61,28 @@ public final class FallingLeaves {
             Overlay.draw(region);
             long t2 = System.nanoTime();
             Overlay.noteTimes((t1 - t0) / 1e6f, (t2 - t1) / 1e6f);
+            Perf.sim((t1 - t0) / 1e6f);
+            watchHooks();
         } catch (Throwable t) {
             fail("frame", t);
         }
+    }
+
+    /** Frames with a world after which a render hook that never ran is reported (about 5 s). */
+    static final long HOOK_GRACE_FRAMES = 300;
+    private static boolean hookWarned;
+
+    /**
+     * Hook watch (as Floppy Fabrics' HookWatch, plan Stage 9): the render hook runs every frame the world is drawn; if
+     * it never ran after {@link #HOOK_GRACE_FRAMES} frames, ZombieBuddy did not apply it (another mod's patch, a game
+     * update) and the leaves are simulated but invisible. Warned once; the simulation stays on (cheap, and footsteps
+     * and raking still work).
+     */
+    private static void watchHooks() {
+        if (hookWarned || LeafRender.hookCalls > 0 || Perf.frames() < HOOK_GRACE_FRAMES || !LeafRender.enabled) return;
+        hookWarned = true;
+        warn("render hook FBORenderObjectHighlight.render never ran in " + Perf.frames()
+                + " frames: leaves are not drawn (patch not applied?)");
     }
 
     /** The leaf region, or null before the first frame with a world. Main thread. */
@@ -100,7 +119,7 @@ public final class FallingLeaves {
                 + " season=" + r.season + " progress=" + r.progress + " wind=" + r.windSpeed + "@" + r.windAngle
                 + " origin=" + sim.originX() + "," + sim.originY() + " scanned=" + r.slotsScanned
                 + " windSteps=" + r.worker.steps + " windMs=" + r.worker.stepMs + " refreshes=" + r.refreshes
-                + " refreshMs=" + r.lastRefreshMs + " ready=" + r.slotsReady + " loaded=" + r.chunksLoaded + "/" + r.leavesLoaded
+                + " refreshMs=" + r.lastRefreshMs + " refreshMaxMs=" + r.maxRefreshMs + " windPosts=" + r.windPosts + " ready=" + r.slotsReady + " loaded=" + r.chunksLoaded + "/" + r.leavesLoaded
                 + " warm=" + r.chunksWarm + " caughtUp=" + r.chunksCaughtUp + " warmLeaves=" + r.leavesWarm
                 + " saved=" + r.chunksSaved + " writes=" + r.cache.writes + " ioPending=" + r.cache.pending()
                 + " applyMs=" + r.lastApplyMs + " footstepHits=" + Gameplay.footstepHits + " " + LeafRender.stats();

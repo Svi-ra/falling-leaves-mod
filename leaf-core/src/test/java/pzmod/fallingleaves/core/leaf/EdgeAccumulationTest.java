@@ -7,6 +7,7 @@ import org.junit.jupiter.api.Test;
 import pzmod.fallingleaves.core.collide.ObstacleGrid;
 import pzmod.fallingleaves.core.deposit.DepositGrid;
 import pzmod.fallingleaves.core.deposit.ShelterMap;
+import pzmod.fallingleaves.core.scene.UniformWind;
 
 /** D31: leaves gather at walls, curbs and in corners, and banks grow outwards in layers. */
 class EdgeAccumulationTest {
@@ -95,6 +96,31 @@ class EdgeAccumulationTest {
         for (int j = 8; j < 56; j += 4) sim.deposit.add(36, j, 0, 0f);
         for (int k = 0; k < 30 * 60; k++) sim.step();
         for (int j = 8; j < 56; j += 4) assertEquals(1, sim.deposit.count(36, j), "leaf stayed at row " + j);
+    }
+
+    /**
+     * In game 2026-12-16 (wind 9 m/s over a warm-started yard): lifting earlier in a deposit pass filled the pool of
+     * moving leaves, and creep later in the same pass spawned into the full pool (index −1). Creep must stop at a full
+     * pool and never lose a leaf.
+     */
+    @Test
+    void creepNeverOverfillsThePoolInAGale() {
+        LeafSim sim = new LeafSim(wallGrid(), new LeafParams(), 48, 3);
+        sim.setAmbientWind(9f);
+        // gusty wind: some subcells over the lifting threshold, the sheltered ones below it (creep)
+        UniformWind gust = new UniformWind(4f, 0.5f);
+        sim.setWind(gust);
+        long laid = 0;
+        for (int j = 0; j < 64; j++)
+            for (int i = 0; i < 48; i++)
+                for (int k = 0; k < 6; k++) if (sim.deposit.add(i, j, k * 40, 0f)) laid++;
+        for (int k = 0; k < 20 * 60; k++) {
+            gust.wx = (k / 30) % 2 == 0 ? 9f : 2.5f;
+            sim.step();
+        }
+        assertEquals(laid, sim.deposit.total() + sim.leaves.count() + sim.exited() + sim.rotted(),
+                "every leaf accounted for");
+        assertTrue(sim.leaves.count() <= 48);
     }
 
     private static float meanDistanceToWall(DepositGrid d) {

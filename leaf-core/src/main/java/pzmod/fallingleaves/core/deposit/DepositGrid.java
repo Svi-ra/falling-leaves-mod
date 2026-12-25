@@ -61,15 +61,34 @@ public final class DepositGrid {
 
     /** Takes the floor heights from {@code grid} (same size); call again when the obstacles change. */
     public void setBase(ObstacleGrid grid) {
+        setBase(grid, 0, 0, width, height);
+    }
+
+    /**
+     * {@link #setBase(ObstacleGrid)} for the subcells {@code [i0, i1) × [j0, j1)} only (clipped); only tiles whose
+     * floor changed get new stamps.
+     */
+    public void setBase(ObstacleGrid grid, int i0, int j0, int i1, int j1) {
         if (grid.width != width || grid.height != height)
             throw new IllegalArgumentException("grid " + grid.width + "x" + grid.height + " vs deposit " + width + "x" + height);
-        for (int j = 0; j < height; j++)
-            for (int i = 0; i < width; i++) {
+        i0 = Math.max(0, i0);
+        j0 = Math.max(0, j0);
+        i1 = Math.min(width, i1);
+        j1 = Math.min(height, j1);
+        int newStamp = stamp + 1;
+        boolean any = false;
+        for (int j = j0; j < j1; j++)
+            for (int i = i0; i < i1; i++) {
                 float h = grid.obstacleHeight(i, j);
                 byte s = grid.surface(i, j);
-                base[i + j * width] = h > 0f && (s == ObstacleGrid.SURFACE_WALL || s == ObstacleGrid.SURFACE_FENCE) ? NO_FLOOR : h;
+                float b = h > 0f && (s == ObstacleGrid.SURFACE_WALL || s == ObstacleGrid.SURFACE_FENCE) ? NO_FLOOR : h;
+                int k = i + j * width;
+                if (Float.floatToRawIntBits(base[k]) == Float.floatToRawIntBits(b)) continue;
+                base[k] = b;
+                tileStamp[tile(i, j)] = newStamp;
+                any = true;
             }
-        touchAll();
+        if (any) stamp = newStamp;
     }
 
     /** Removes every leaf. */
@@ -85,7 +104,7 @@ public final class DepositGrid {
     /**
      * Moves the leaves by whole subcells (the window scrolled by {@code (di, dj)}): afterwards subcell {@code (i, j)}
      * holds what was {@code (i + di, j + dj)}. Returns how many leaves scrolled out of the grid (they are gone).
-     * The floor ({@link #base}) is not moved: call {@link #setBase} with the shifted obstacles afterwards.
+     * The floor ({@link #base}) moves too; what scrolled in is open ground (as {@link ObstacleGrid#shift}).
      */
     public long shift(int di, int dj) {
         if (di == 0 && dj == 0) return 0;
@@ -104,11 +123,13 @@ public final class DepositGrid {
                     count[k] = 0;
                     wet[k] = 0;
                     colour[k] = 0;
+                    base[k] = 0f;
                 } else {
                     int s = si + sj * width;
                     count[k] = count[s];
                     wet[k] = wet[s];
                     colour[k] = colour[s];
+                    base[k] = base[s];
                 }
             }
         }
