@@ -26,3 +26,5 @@ Player-facing notes for each upload (English, BBCode-ready). Newest first.
 - Sandbox page "Falling Leaves": footsteps, raking, leaf fall amount, leaf rot speed.
 - Options > Mods > Falling Leaves: on/off, leaf fall, how many leaves can fly at once, leaves on the ground and on roofs.
 - English and Russian translations.
+- Works together with Atmospherics (0.63.0). It adds its own brown leaf litter under trees, which the rake does not pick
+  up. To see only our leaves, turn off "Trash and debris" on its sandbox page (this also removes its trash).
