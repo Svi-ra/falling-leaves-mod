@@ -34,6 +34,11 @@ final class Carpets {
     static final int SPAN = BLOCKS + M_LO + M_HI;
     /** Most leaves shown per block: 6 leaves of ~0.25 m cover a 0.25 m block several times over. */
     static final int KB = 6;
+    /** Mod option (D49): leaves drawn per lying leaf, below {@link #KB}; only the picture. Changing it needs a rebake. */
+    static volatile float density = 1f;
+    static final float DENSITY_MIN = 0.1f, DENSITY_MAX = 3f;
+    /** Blocks of this many leaves start to look solid whatever the density, from HEAP_FULL on they are (raked piles). */
+    static final int HEAP_FROM = 60, HEAP_FULL = 120;
     /** Floor planes: ground, roofs of level 1 and 2. */
     static final int PLANES = 3;
     /** Pseudo-plane of the floors on no plane (cars, slopes, low walls): never baked, always drawn live. */
@@ -285,6 +290,19 @@ final class Carpets {
         return true;
     }
 
+    /**
+     * Leaves drawn for the {@code n} lying in world block {@code (gbx, gby)} at density {@code d} (D49): all of them up
+     * to {@link #KB} at 1. Fractions are rounded by the block's own hash, so a thin layer thins out evenly instead of
+     * vanishing. Never falls when {@code n} grows (leaves are only appended), and heaps stay solid.
+     */
+    static int shown(int n, float d, int gbx, int gby) {
+        if (n <= 0) return 0;
+        if (d == 1f) return Math.min(n, KB);
+        float want = d > 1f ? n * d : Math.min(n, KB) * d;
+        if (n > HEAP_FROM && want < KB) want += (KB - want) * Math.min(1f, (n - HEAP_FROM) / (float) (HEAP_FULL - HEAP_FROM));
+        return Math.min(KB, (int) (want + ((hash(gbx, gby, 0x3D) & 255) + 0.5f) / 256f));
+    }
+
     /** Reads block (bx, by) of the tile's span from the deposit: leaves shown, colour and floor of the fullest cell. */
     private static void readBlock(DepositGrid g, Entry e, int bx, int by, int ci0, int cj0, int per) {
         int idx = bx + by * SPAN;
@@ -311,7 +329,7 @@ final class Carpets {
                 }
             }
         }
-        e.cur[idx] = (byte) Math.min(n, KB);
+        e.cur[idx] = (byte) shown(n, density, e.gbx0() + bx, e.gby0() + by);
         e.colour[idx] = (byte) col;
         e.base[idx] = visualBase(b, e.level);
         e.otherBits[idx] = (byte) others;

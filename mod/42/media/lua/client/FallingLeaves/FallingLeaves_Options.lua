@@ -4,6 +4,7 @@ Falling Leaves: mod options (Build 42 PZAPI.ModOptions, Options > Mods), as Flop
 - Enable: master switch (FallingLeaves_setEnabled).
 - Leaf fall: multiplier on the live fall and the warm start, on top of the sandbox LeafFall (FallingLeaves_density).
 - Falling leaves at most: cap on flying and sliding leaves (FallingLeaves_options).
+- Leaves density: how densely the lying leaves are drawn, picture only (FallingLeaves_groundDensity, D49).
 - Leaves on the ground / on roofs: drawing of the lying layer (FallingLeaves_options).
 
 Combo indices are what ModOptions.ini stores: never reorder the items, append only. The Java side clamps every value.
@@ -42,12 +43,14 @@ FallingLeavesOptions.quality = options:addComboBox("quality", "UI_FallingLeaves_
 FallingLeavesOptions.quality:addItem("UI_FallingLeaves_Quality_Low")
 FallingLeavesOptions.quality:addItem("UI_FallingLeaves_Quality_Medium")
 FallingLeavesOptions.quality:addItem("UI_FallingLeaves_Quality_High", true)
+FallingLeavesOptions.groundDensity = options:addSlider("groundDensity", "UI_FallingLeaves_GroundDensity", 0.1, 3, 0.1, 1, "UI_FallingLeaves_GroundDensity_Tooltip")
 FallingLeavesOptions.lying = options:addTickBox("lying", "UI_FallingLeaves_Lying", true, "UI_FallingLeaves_Lying_Tooltip")
 FallingLeavesOptions.roofs = options:addTickBox("roofs", "UI_FallingLeaves_Roofs", true, "UI_FallingLeaves_Roofs_Tooltip")
 
 function FallingLeavesOptions.applyAll()
     call("FallingLeaves_setEnabled", FallingLeavesOptions.enable:getValue())
     call("FallingLeaves_density", FallingLeavesOptions.density:getValue())
+    call("FallingLeaves_groundDensity", FallingLeavesOptions.groundDensity:getValue())
     local cap = qualityCaps[FallingLeavesOptions.quality:getValue()] or 3000
     call("FallingLeaves_options", cap, FallingLeavesOptions.lying:getValue(), FallingLeavesOptions.roofs:getValue())
 end

@@ -220,4 +220,34 @@ class CarpetsTest {
         assertFalse(c.quiet(t), "a new leaf is live");
         assertFalse(c.quiet(u), "also for the tile it hangs into");
     }
+
+    /** D49: the density option thins or thickens the picture evenly, only ever appends, and leaves heaps solid. */
+    @Test
+    void densityChangesHowManyLeavesAreShown() {
+        for (int n = 0; n < 300; n++) assertEquals(Math.min(n, Carpets.KB), Carpets.shown(n, 1f, n, 7), "normal = as before");
+        for (float d : new float[] {0.1f, 0.3f, 0.5f, 1.7f, 3f}) {
+            long sum = 0;
+            for (int b = 0; b < 4000; b++) {
+                sum += Carpets.shown(2, d, b, b * 31);
+                int last = 0;
+                for (int n = 0; n <= 200; n++) {
+                    int k = Carpets.shown(n, d, b, 5);
+                    assertTrue(k >= last && k <= Carpets.KB, "grows with n, at most KB");
+                    last = k;
+                }
+                assertEquals(Carpets.KB, last, "a heap is solid at " + d);
+            }
+            assertEquals(Math.min(2 * d, Carpets.KB), sum / 4000f, 0.06f, "mean for two leaves at " + d);
+        }
+        DepositGrid g = grid();
+        for (int j = 0; j < 64; j++) for (int i = 0; i < 64; i++) g.add(i, j, 0, 0f); // 4 leaves a block
+        try {
+            Carpets.density = 0.5f;
+            Carpets.Entry e = new Carpets().entry(0, 0, 0);
+            Carpets.scan(g, 0f, 0f, e);
+            assertEquals(256 * 2, e.own, "half of the leaves of the tile");
+        } finally {
+            Carpets.density = 1f;
+        }
+    }
 }

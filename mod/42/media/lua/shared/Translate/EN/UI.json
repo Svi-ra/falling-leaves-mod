@@ -10,6 +10,8 @@
     "UI_FallingLeaves_Quality_Low": "Low (500)",
     "UI_FallingLeaves_Quality_Medium": "Medium (1500)",
     "UI_FallingLeaves_Quality_High": "High (3000)",
+    "UI_FallingLeaves_GroundDensity": "Leaves density on the ground",
+    "UI_FallingLeaves_GroundDensity_Tooltip": "How densely fallen leaves cover the ground (1 = normal). Applies at once and only changes the picture: footsteps and raking stay the same, thick piles stay solid.",
     "UI_FallingLeaves_Lying": "Leaves on the ground",
     "UI_FallingLeaves_Lying_Tooltip": "Draw the fallen leaves lying on the ground. Off: leaves still fall and pile up, but are not drawn once they land.",
     "UI_FallingLeaves_Roofs": "Leaves on roofs",

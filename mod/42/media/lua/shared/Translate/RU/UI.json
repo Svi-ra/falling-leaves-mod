@@ -10,6 +10,8 @@
     "UI_FallingLeaves_Quality_Low": "Мало (500)",
     "UI_FallingLeaves_Quality_Medium": "Средне (1500)",
     "UI_FallingLeaves_Quality_High": "Много (3000)",
+    "UI_FallingLeaves_GroundDensity": "Плотность листьев на земле",
+    "UI_FallingLeaves_GroundDensity_Tooltip": "Насколько густо опавшие листья покрывают землю (1 — обычно). Применяется сразу и меняет только картинку: шаги и сгребание остаются прежними, толстые кучи — сплошными.",
     "UI_FallingLeaves_Lying": "Листья на земле",
     "UI_FallingLeaves_Lying_Tooltip": "Рисовать опавшие листья на земле. Выключено: листья по-прежнему падают и копятся, но после приземления не рисуются.",
     "UI_FallingLeaves_Roofs": "Листья на крышах",

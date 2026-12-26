@@ -25,6 +25,7 @@ import se.krka.kahlua.integration.annotations.LuaMethod;
  *   FallingLeaves_forceWind(kph, deg)      -> pretend the climate wind (same angle convention as ClimateManager)
  *   FallingLeaves_forceWindOff()
  *   FallingLeaves_density(x)               -> leaf fall multiplier (0..20)
+ *   FallingLeaves_groundDensity(x)         -> leaves drawn per lying leaf (0.1..3, picture only; D49)
  *   FallingLeaves_clear()                  -> remove every leaf
  *   FallingLeaves_dropLeaves(x, y, n)      -> release n leaves 8 m above (x, y) (tests: roofs)
  *   FallingLeaves_ageLeaves(hours)         -> age the lying leaves by game hours now (tests: rot, browning)
@@ -346,6 +347,14 @@ public final class LuaApi {
     public static String footstepLeaves(double n) {
         Gameplay.footstepLeaves = (int) Math.max(1.0, Math.min(10000.0, n));
         return "footsteps on leaves from " + Gameplay.footstepLeaves + " leaves per tile";
+    }
+
+    /** Mod option: how densely the lying leaves are drawn (D49). */
+    @LuaMethod(name = "FallingLeaves_groundDensity", global = true)
+    public static String groundDensity(double x) {
+        Carpets.density = Double.isNaN(x) ? 1f : (float) Math.max(Carpets.DENSITY_MIN, Math.min(Carpets.DENSITY_MAX, x));
+        LeafRender.rebakeAll = true;
+        return "ground density x" + Carpets.density;
     }
 
     /**
